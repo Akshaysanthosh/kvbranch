@@ -318,8 +318,45 @@ class Session:
         sdpa._kvbranch = True
         mod.scaled_dot_product_attention = sdpa
 
-    def new_branch(self) -> Branch:
-        return Branch(self, [], None)
+    def new_branch(self, snapshot: Optional[Snapshot] = None) -> Branch:
+        """An empty branch, or one starting from `snapshot` (from snapshot() or load())."""
+        br = Branch(self, [], None)
+        if snapshot is not None:
+            br.rollback(snapshot)
+        return br
+
+    # ---- persistence
+    def _fingerprint(self) -> str:
+        from mlx.utils import tree_flatten
+
+        leaves = tree_flatten(self.model.parameters())
+        name, first = leaves[0]
+        checksum = mx.sum(first.reshape(-1)[:4096].astype(mx.float32)).item()
+        return f"{getattr(self.model.args, 'model_type', '?')}|{len(leaves)}|{name}|{first.shape}|{checksum!r}"
+
+    def save(self, snapshot: Snapshot, path: str):
+        """Write a snapshot (its whole history, merged into one segment) to a .safetensors file."""
+        if not snapshot.path:
+            raise ValueError("snapshot is empty")
+        arrays = {}
+        for layer in range(self.n_layers):
+            arrays[f"k.{layer}"] = mx.concatenate([seg.keys[layer] for seg in snapshot.path], axis=2)
+            arrays[f"v.{layer}"] = mx.concatenate([seg.values[layer] for seg in snapshot.path], axis=2)
+        if snapshot.logits is not None:
+            arrays["logits"] = snapshot.logits
+        meta = {"format": "kvbranch-snapshot-1", "model": self._fingerprint(), "position": str(snapshot.position)}
+        mx.save_safetensors(path, arrays, metadata=meta)
+
+    def load(self, path: str) -> Snapshot:
+        """Read a snapshot written by save(). Raises ValueError if it came from a different model."""
+        arrays, meta = mx.load(path, return_metadata=True)
+        if meta.get("format") != "kvbranch-snapshot-1":
+            raise ValueError(f"{path} is not a kvbranch snapshot")
+        if meta.get("model") != self._fingerprint():
+            raise ValueError(f"{path} was saved from a different model")
+        seg = Segment([arrays[f"k.{i}"] for i in range(self.n_layers)],
+                      [arrays[f"v.{i}"] for i in range(self.n_layers)])
+        return Snapshot((seg,), arrays.get("logits"))
 
     def _forward(self, branches: List[Branch], tokens: mx.array) -> mx.array:
         L = tokens.shape[1]

@@ -156,6 +156,38 @@ def test_free_and_errors():
         pass
 
 
+def test_save_load_snapshot(tmp_path=None):
+    import os, tempfile
+    d = tmp_path or tempfile.mkdtemp()
+    s = Session(MODEL)
+    ctx = toks(8, 300)
+    b = s.new_branch()
+    b.feed(ctx[:200])
+    c = b.fork(1)[0]
+    c.feed(ctx[200:])  # two segments: saved merged
+    path = os.path.join(str(d), "ctx.safetensors")
+    s.save(c.snapshot(), path)
+
+    s2 = Session(MODEL)  # a fresh session, as in a new process
+    loaded = s2.load(path)
+    assert loaded.position == len(ctx)
+    kids = [s2.new_branch(loaded) for _ in range(2)]
+    kids[0].feed(toks(81, 3))
+    kids[1].feed(toks(82, 5))
+    outs = s2.generate(kids, 6)
+    check(outs[0], kids[0], ctx + toks(81, 3), 6)
+    check(outs[1], kids[1], ctx + toks(82, 5), 6)
+
+    other = make_model()  # same shapes, re-seeded: identical weights, so it loads
+    Session(other).load(path)
+    other.update(tree_map(lambda p: p + 1.0, other.parameters()))
+    try:
+        Session(other).load(path)
+        raise AssertionError("expected ValueError for a different model")
+    except ValueError:
+        pass
+
+
 def test_unsupported_model():
     class Fake:
         class args:
