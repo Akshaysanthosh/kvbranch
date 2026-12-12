@@ -243,7 +243,7 @@ def test_quantized_snapshot(tmp_path=None):
 def test_unsupported_model():
     class Fake:
         class args:
-            model_type = "qwen3_next"
+            model_type = "gemma3_text"  # sliding-window layers: not supported yet
         layers = []
     try:
         Session(Fake())

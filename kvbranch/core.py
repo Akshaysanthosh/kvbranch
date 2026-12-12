@@ -27,7 +27,11 @@ from typing import Callable, List, Optional, Sequence
 
 import mlx.core as mx
 
-SUPPORTED_MODEL_TYPES = {"qwen3", "qwen3_moe", "qwen2", "llama", "mistral", "phi3", "granite", "olmo2"}
+SUPPORTED_MODEL_TYPES = {
+    "qwen3", "qwen3_moe", "qwen2", "llama", "mistral", "phi3", "granite", "olmo2",
+    # hybrid: some layers are recurrent (gated delta net) with a fixed-size state per branch
+    "qwen3_next", "qwen3_5", "qwen3_5_moe", "lfm2", "nemotron_h", "granitemoehybrid",
+}
 _TAIL_STEP = 256
 
 
@@ -48,8 +52,8 @@ class Segment:
         self.values = values
         self.bits = bits
         self.group_size = group_size
-        first = keys[0][1] if bits else keys[0]
-        self.length = first.shape[2]
+        first = next(k for k in keys if k is not None)  # recurrent layers hold None
+        self.length = (first[1] if bits else first).shape[2]
         self.id = next(Segment._ids)
 
     def kv(self, layer: int):
@@ -65,14 +69,15 @@ class Segment:
         def nb(x):
             return sum(a.nbytes for a in x) if isinstance(x, tuple) else x.nbytes
 
-        return sum(nb(k) + nb(v) for k, v in zip(self.keys, self.values))
+        return sum(nb(k) + nb(v) for k, v in zip(self.keys, self.values) if k is not None)
 
 
 def merge_segments(segments: Sequence[Segment], bits: Optional[int] = None, group_size: int = 64) -> Segment:
     """One new segment holding the given consecutive segments, optionally quantized to `bits` (4 or 8)."""
     n_layers = len(segments[0].keys)
     if bits:
-        D = segments[0].kv(0)[0].shape[-1]
+        first = next(i for i, k in enumerate(segments[0].keys) if k is not None)
+        D = segments[0].kv(first)[0].shape[-1]
         for g in (group_size, 128, 64, 32):  # requested size, else the largest that divides D
             if D % g == 0:
                 group_size = g
@@ -81,6 +86,10 @@ def merge_segments(segments: Sequence[Segment], bits: Optional[int] = None, grou
             raise ValueError(f"head dim {D} is not divisible by an mlx quantization group size (32, 64, 128)")
     keys, values = [], []
     for layer in range(n_layers):
+        if segments[0].keys[layer] is None:  # recurrent layer
+            keys.append(None)
+            values.append(None)
+            continue
         kvs = [s.kv(layer) for s in segments]
         k = kvs[0][0] if len(kvs) == 1 else mx.concatenate([a for a, _ in kvs], axis=2)
         v = kvs[0][1] if len(kvs) == 1 else mx.concatenate([b for _, b in kvs], axis=2)
@@ -123,7 +132,8 @@ class Tail:
         if self.length == 0:
             return None
         n = self.length
-        return Segment([k[..., :n, :] for k in self.keys], [v[..., :n, :] for v in self.values])
+        cut = lambda x: None if x is None else x[..., :n, :]
+        return Segment([cut(k) for k in self.keys], [cut(v) for v in self.values])
 
     @property
     def nbytes(self) -> int:
@@ -134,6 +144,7 @@ class Tail:
 class Snapshot:
     path: tuple
     logits: Optional[mx.array]
+    state: Optional[tuple] = None  # per layer: recurrent state (tuple of arrays) or None
 
     @property
     def position(self) -> int:
@@ -155,6 +166,9 @@ class Branch:
         self.parent_id: Optional[int] = None
         self.tokens: List[int] = []  # tokens this branch added since its creation
         self.alive = True
+        # Recurrent layers: per-layer state (tuple of batch-1 arrays) at this branch's position.
+        # mlx arrays are never modified in place, so forks share these by reference.
+        self.state: List[Optional[tuple]] = [None] * session.n_layers
 
     # ---- state
     @property
@@ -171,7 +185,7 @@ class Branch:
         """Capture this branch's state in O(layers); nothing is copied."""
         self._check()
         self._freeze_tail()
-        return Snapshot(tuple(self.path), self.logits)
+        return Snapshot(tuple(self.path), self.logits, tuple(self.state))
 
     def rollback(self, snap: Snapshot):
         """Return this branch to a snapshot (its own, or any other branch's)."""
@@ -179,6 +193,7 @@ class Branch:
         self.path = list(snap.path)
         self.tail = Tail(self.session.n_layers)
         self.logits = snap.logits
+        self.state = list(snap.state) if snap.state is not None else [None] * self.session.n_layers
 
     def fork(self, n: int = 1) -> List["Branch"]:
         """Create n children that share everything this branch has seen. O(layers), no copies."""
@@ -187,6 +202,7 @@ class Branch:
         kids = [Branch(self.session, self.path, self.logits) for _ in range(n)]
         for k in kids:
             k.parent_id = self.id
+            k.state = list(self.state)
         return kids
 
     def compact(self, keep: Optional[Snapshot] = None, bits: Optional[int] = None, group_size: int = 64):
@@ -209,7 +225,7 @@ class Branch:
 
     def free(self):
         """Drop this branch's references; shared segments live on while other branches use them."""
-        self.path, self.tail, self.logits, self.alive = [], None, None, False
+        self.path, self.tail, self.logits, self.state, self.alive = [], None, None, None, False
 
     def feed(self, tokens: Sequence[int], chunk: int = 2048):
         """Append tokens to this branch (prefill). Sets the logits for the next token."""
@@ -371,32 +387,55 @@ def make_sampler(temperature: float = 0.0) -> Callable[[mx.array], mx.array]:
     return lambda logits: mx.random.categorical(logits * (1.0 / temperature))
 
 
+def _make_sdpa(orig):
+    def sdpa(queries, keys, values, cache, scale, mask, **kw):
+        if isinstance(cache, _LayerView):
+            return cache.attend(queries, scale)
+        return orig(queries, keys, values, cache=cache, scale=scale, mask=mask, **kw)
+
+    sdpa._kvbranch = True
+    return sdpa
+
+
 class Session:
     def __init__(self, model, tokenizer=None):
         mtype = getattr(getattr(model, "args", None), "model_type", None)
         if mtype not in SUPPORTED_MODEL_TYPES:
             raise NotImplementedError(
-                f"model_type {mtype!r} is not supported yet (hybrid, sliding-window and "
-                f"recurrent layers need state snapshots). Supported: {sorted(SUPPORTED_MODEL_TYPES)}"
+                f"model_type {mtype!r} is not supported yet (sliding-window layers and untested "
+                f"architectures). Supported: {sorted(SUPPORTED_MODEL_TYPES)}"
             )
         self.model = model
         self.tokenizer = tokenizer
-        self.n_layers = len(model.layers)
+        # One slot per entry of the model's cache list (some models, e.g. Nemotron-H, have cache-less
+        # MLP layers, so this can be shorter than model.layers).
+        self.n_layers = len(model.make_cache()) if hasattr(model, "make_cache") else len(model.layers)
+        self.state_sizes = self._layer_kinds(model)  # cache slot -> number of state arrays (recurrent layers)
         self._patch(model)
 
+    def _layer_kinds(self, model) -> dict:
+        from mlx_lm.models.cache import ArraysCache, KVCache
+
+        if not hasattr(model, "make_cache"):
+            return {}
+        sizes = {}
+        for i, c in enumerate(model.make_cache()):
+            if isinstance(c, ArraysCache):
+                sizes[i] = len(c.cache)
+            elif type(c) is not KVCache:
+                raise NotImplementedError(f"layer {i} uses {type(c).__name__}, which kvbranch does not support yet")
+        return sizes
+
     def _patch(self, model):
-        mod = sys.modules[type(model).__module__]
-        orig = mod.scaled_dot_product_attention
-        if getattr(orig, "_kvbranch", False):
-            return
-
-        def sdpa(queries, keys, values, cache, scale, mask, **kw):
-            if isinstance(cache, _LayerView):
-                return cache.attend(queries, scale)
-            return orig(queries, keys, values, cache=cache, scale=scale, mask=mask, **kw)
-
-        sdpa._kvbranch = True
-        mod.scaled_dot_product_attention = sdpa
+        # Patch scaled_dot_product_attention in every module whose layers the model uses
+        # (hybrid models borrow attention classes from other model files).
+        names = {type(m).__module__ for _, m in model.named_modules()} | {type(model).__module__}
+        for name in names:
+            mod = sys.modules.get(name)
+            orig = getattr(mod, "scaled_dot_product_attention", None)
+            if orig is None or getattr(orig, "_kvbranch", False):
+                continue
+            mod.scaled_dot_product_attention = _make_sdpa(orig)
 
     def new_branch(self, snapshot: Optional[Snapshot] = None) -> Branch:
         """An empty branch, or one starting from `snapshot` (from snapshot() or load())."""
@@ -423,7 +462,7 @@ class Session:
         """
         if not snapshot.path:
             raise ValueError("snapshot is empty")
-        return Snapshot((merge_segments(snapshot.path, bits, group_size),), snapshot.logits)
+        return Snapshot((merge_segments(snapshot.path, bits, group_size),), snapshot.logits, snapshot.state)
 
     def save(self, snapshot: Snapshot, path: str):
         """Write a snapshot (its whole history, merged into one segment) to a .safetensors file.
@@ -435,6 +474,11 @@ class Session:
         seg = segs[0] if len(segs) == 1 else merge_segments(segs, bits, segs[0].group_size)
         arrays = {}
         for layer in range(self.n_layers):
+            if layer in self.state_sizes:
+                for j, a in enumerate((snapshot.state or [None] * self.n_layers)[layer] or ()):
+                    if a is not None:
+                        arrays[f"state.{layer}.{j}"] = a
+                continue
             for name, x in (("k", seg.keys[layer]), ("v", seg.values[layer])):
                 if seg.bits:
                     for part, a in zip(("w", "s", "b"), x):
@@ -461,17 +505,39 @@ class Session:
                 return tuple(arrays[f"{name}.{i}.{p}"] for p in ("w", "s", "b"))
             return arrays[f"{name}.{i}"]
 
-        seg = Segment([get("k", i) for i in range(self.n_layers)], [get("v", i) for i in range(self.n_layers)], bits, gs)
-        return Snapshot((seg,), arrays.get("logits"))
+        attn = [i not in self.state_sizes for i in range(self.n_layers)]
+        seg = Segment([get("k", i) if a else None for i, a in enumerate(attn)],
+                      [get("v", i) if a else None for i, a in enumerate(attn)], bits, gs)
+        state = [None] * self.n_layers
+        for i, n in self.state_sizes.items():
+            parts = tuple(arrays.get(f"state.{i}.{j}") for j in range(n))
+            state[i] = parts if any(p is not None for p in parts) else None
+        return Snapshot((seg,), arrays.get("logits"), tuple(state))
 
     def _forward(self, branches: List[Branch], tokens: mx.array) -> mx.array:
         L = tokens.shape[1]
         batch = _Batch(branches, L, self.n_layers)
-        views = [_LayerView(batch, i) for i in range(self.n_layers)]
+        views = [_LayerView(batch, i) if i not in self.state_sizes else self._state_cache(branches, i)
+                 for i in range(self.n_layers)]
         logits = self.model(tokens, cache=views)
         for br in branches:
             br.tail.length += L
+        for i in self.state_sizes:  # split the batched recurrent state back into the branches
+            arrays = views[i].cache
+            for b, br in enumerate(branches):
+                br.state[i] = tuple(None if a is None else a[b : b + 1] for a in arrays)
         return logits
+
+    def _state_cache(self, branches: List[Branch], layer: int):
+        from mlx_lm.models.cache import ArraysCache
+
+        c = ArraysCache(size=self.state_sizes[layer])
+        for j in range(self.state_sizes[layer]):
+            parts = [br.state[layer][j] if br.state[layer] is not None else None for br in branches]
+            ref = next((p for p in parts if p is not None), None)
+            if ref is not None:  # a branch with no state yet starts from zeros, as mlx-lm does
+                c[j] = mx.concatenate([p if p is not None else mx.zeros_like(ref) for p in parts], axis=0)
+        return c
 
     def step(self, branches: List[Branch], tokens: Sequence[int]):
         """Append one token to each branch in a single batched forward pass; updates each branch's logits."""
@@ -523,8 +589,12 @@ class Session:
                 segs[s.id] = s
         shared = sum(s.nbytes for s in segs.values())
         tails = sum(br.tail.nbytes for br in branches if br.alive)
-        naive = sum(
-            sum(s.nbytes for s in br.path) + br.tail.nbytes for br in branches if br.alive
+        states = {id(a): a.nbytes for br in branches if br.alive for st in br.state if st for a in st if a is not None}
+        state_bytes = sum(states.values())
+        naive = sum(  # every branch with its own copy of everything, state included
+            sum(s.nbytes for s in br.path) + br.tail.nbytes
+            + sum(x.nbytes for st in br.state if st for x in st if x is not None)
+            for br in branches if br.alive
         )
-        return {"segments": len(segs), "shared_bytes": shared, "tail_bytes": tails,
-                "total_bytes": shared + tails, "naive_copy_bytes": naive}
+        return {"segments": len(segs), "shared_bytes": shared, "tail_bytes": tails, "state_bytes": state_bytes,
+                "total_bytes": shared + tails + state_bytes, "naive_copy_bytes": naive}
