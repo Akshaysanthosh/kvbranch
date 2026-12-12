@@ -16,15 +16,32 @@ from spike import build_prompt_tokens
 
 GB = 1024**3
 IDEAS = [
-    "Find one bug in the KV cache code and explain it:",
-    "Suggest a speedup for generation:",
-    "What test is missing?",
-    "Rewrite the sampler more simply. Plan:",
-    "Name the riskiest function and why:",
-    "Propose a better error message somewhere:",
-    "Which module would you delete first, and why?",
-    "Summarize the architecture in two sentences:",
+    "Find one likely bug in the KV cache code above and explain it in two sentences.",
+    "Suggest one concrete speedup for token generation in this code.",
+    "Name one important test this code is missing.",
+    "How could the sampler code be made simpler? Give a short plan.",
+    "Which function above is the riskiest to change, and why?",
+    "Point to one error message above that could be clearer, and rewrite it.",
+    "Which module would you delete or merge first, and why?",
+    "Summarize the architecture of this code in two sentences.",
 ]
+SLOT_CODE, SLOT_Q = "@@CODE@@", "@@QUESTION@@"
+
+
+def chat_parts(tok, ctx_tokens):
+    """Split one chat-templated user turn into a shared part (the code) and a per-branch part
+    (the question plus the assistant header). Every branch then sees a complete, valid chat prompt."""
+    tmpl = tok.apply_chat_template(
+        [{"role": "user", "content": SLOT_CODE + SLOT_Q}],
+        tokenize=False, add_generation_prompt=True, enable_thinking=False,
+    )
+    head, rest = tmpl.split(SLOT_CODE)
+    _, tail = rest.split(SLOT_Q)
+    enc = lambda t: tok.encode(t, add_special_tokens=False)
+    intro = enc(head + "Here is part of a Python repository.\n\n")
+    shared = intro + build_prompt_tokens(tok, ctx_tokens - len(intro))
+    branch = lambda q: enc(f"\n\n---\nQuestion: {q} Answer briefly." + tail)
+    return shared, branch
 
 
 def main():
@@ -32,7 +49,7 @@ def main():
     ap.add_argument("--model", default="models/Qwen3-8B-4bit")
     ap.add_argument("--ctx", type=int, default=32768)
     ap.add_argument("--branches", type=int, default=8)
-    ap.add_argument("--gen", type=int, default=48)
+    ap.add_argument("--gen", type=int, default=96)
     a = ap.parse_args()
 
     model, tok = load(a.model)
@@ -42,7 +59,7 @@ def main():
     R = {"model": a.model, "ctx": a.ctx, "branches": a.branches, "weights_gb": round(weights, 2)}
 
     root = s.new_branch()
-    ctx = build_prompt_tokens(tok, a.ctx)
+    ctx, branch_prompt = chat_parts(tok, a.ctx)
     t0 = time.perf_counter()
     root.feed(ctx)
     R["prefill_s"] = round(time.perf_counter() - t0, 1)
@@ -53,7 +70,7 @@ def main():
     kids = root.fork(a.branches)
     R["fork_ms"] = round((time.perf_counter() - t0) * 1000, 3)
     for k, idea in zip(kids, IDEAS):
-        k.feed(tok.encode(f"\n\n# Reviewer note: {idea}", add_special_tokens=False))
+        k.feed(branch_prompt(idea))
     snaps = [k.snapshot() for k in kids]
 
     t0 = time.perf_counter()
@@ -68,15 +85,17 @@ def main():
     R["kv_if_copied_gb"] = round(m["naive_copy_bytes"] / GB, 2)
     R["positions"] = [k.position for k in kids]
 
-    # rollback branch 0 and regenerate: same tokens (greedy)
-    kids[0].rollback(snaps[0])
-    again = s.generate([kids[0]], a.gen)[0]
-    R["rollback_reproduces"] = again == outs[0]
+    # Roll every branch back and regenerate as the same batch: greedy output must repeat exactly.
+    # (Regenerating one branch alone can differ in bf16, because batch size changes rounding.)
+    for k, snap in zip(kids, snaps):
+        k.rollback(snap)
+    again = s.generate(kids, a.gen)
+    R["rollback_reproduces"] = f"{sum(x == y for x, y in zip(again, outs))}/{len(outs)} branches identical"
 
-    R["outputs"] = {IDEAS[i]: tok.decode(o)[:200] for i, o in enumerate(outs)}
+    R["outputs"] = {IDEAS[i]: tok.decode(o, skip_special_tokens=True).strip() for i, o in enumerate(outs)}
     print(json.dumps({k: v for k, v in R.items() if k != "outputs"}, indent=2))
     for idea, text in R["outputs"].items():
-        print(f"\n[{idea}]\n  {text!r}")
+        print(f"\n[{idea}]\n{text}")
     os.makedirs("results", exist_ok=True)
     with open(f"results/api_demo_ctx{a.ctx}_n{a.branches}.json", "w") as f:
         json.dump(R, f, indent=2)
