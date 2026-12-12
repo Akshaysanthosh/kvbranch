@@ -336,34 +336,82 @@ def _attention(q, k, v, scale, mask=None):
     return o.reshape(B, H, L, D), lse.reshape(B, H, L, 1)
 
 
-def _shared_attention(q, k, v, scale):
-    """All rows of q attend to one batch-1 segment: fold branches into rows so K/V is read once."""
+_CHUNK = 2048  # keys per slice when attending a long shared segment
+
+
+def _fold(q, Hkv):
+    """(B, H, L, D) queries -> (1, Hkv, rep*B*L, D): every branch's query heads that share a KV head
+    become rows of one matmul, so each K/V element is read once for all branches."""
     B, H, L, D = q.shape
-    Hkv = k.shape[1]
     rep = H // Hkv
-    qf = q.reshape(B, Hkv, rep, L, D).transpose(1, 2, 0, 3, 4).reshape(1, Hkv, rep * B * L, D)
-    s = (qf @ k.transpose(0, 1, 3, 2)).astype(mx.float32) * scale
-    lse = mx.logsumexp(s, axis=-1, keepdims=True)
-    o = (mx.exp(s - lse).astype(v.dtype) @ v).astype(mx.float32)
+    return q.reshape(B, Hkv, rep, L, D).transpose(1, 2, 0, 3, 4).reshape(1, Hkv, rep * B * L, D)
+
+
+def _unfold(o, lse, q_shape, Hkv):
+    B, H, L, D = q_shape
+    rep = H // Hkv
     o = o.reshape(Hkv, rep, B, L, D).transpose(2, 0, 1, 3, 4).reshape(B, H, L, D)
     lse = lse.reshape(Hkv, rep, B, L, 1).transpose(2, 0, 1, 3, 4).reshape(B, H, L, 1)
     return o, lse
 
 
-def _shared_attention_quantized(q, k, v, scale, group_size, bits):
-    """_shared_attention over a quantized segment: matmuls read the packed K/V directly."""
-    B, H, L, D = q.shape
-    Hkv = k[0].shape[1]
-    rep = H // Hkv
-    qf = q.reshape(B, Hkv, rep, L, D).transpose(1, 2, 0, 3, 4).reshape(1, Hkv, rep * B * L, D)
+def _partial(qf, k, v, scale):
+    s = (qf @ k.transpose(0, 1, 3, 2)).astype(mx.float32) * scale
+    lse = mx.logsumexp(s, axis=-1, keepdims=True)
+    return (mx.exp(s - lse).astype(v.dtype) @ v).astype(mx.float32), lse
+
+
+def _sliced(q, k, v, scale):
+    # One (rows x 32K) @ (32K x D) matmul leaves most of the GPU idle. Attending _CHUNK-key slices
+    # (views, no copy) and merging their partial results by log-sum-exp keeps it busy, and compiling
+    # fuses the softmax passes: 4.0 -> 2.5 ms per layer at 32K x 8 branches (experiments/bench_split.py).
+    Hkv, T = k.shape[1], k.shape[2]
+    qf = _fold(q, Hkv)
+    parts = [_partial(qf, k[..., a : a + _CHUNK, :], v[..., a : a + _CHUNK, :], scale) for a in range(0, T, _CHUNK)]
+    tot = mx.logsumexp(mx.stack([l for _, l in parts]), axis=0)
+    o = sum(o * mx.exp(l - tot) for o, l in parts)
+    return _unfold(o, tot, q.shape, Hkv)
+
+
+_sliced_compiled = mx.compile(_sliced)  # traced once per segment length; long segments only
+
+
+def _shared_attention(q, k, v, scale):
+    """All rows of q attend to one batch-1 segment: fold branches into rows so K/V is read once."""
+    if k.shape[2] >= 2 * _CHUNK:
+        return _sliced_compiled(q, k, v, scale)
+    o, lse = _partial(_fold(q, k.shape[1]), k, v, scale)
+    return _unfold(o, lse, q.shape, k.shape[1])
+
+
+def _partial_quantized(qf, k, v, scale, group_size, bits):
     qf = qf.astype(k[1].dtype)
     s = mx.quantized_matmul(qf, *k, transpose=True, group_size=group_size, bits=bits).astype(mx.float32) * scale
     lse = mx.logsumexp(s, axis=-1, keepdims=True)
     p = mx.exp(s - lse).astype(v[1].dtype)
-    o = mx.quantized_matmul(p, *v, transpose=False, group_size=group_size, bits=bits).astype(mx.float32)
-    o = o.reshape(Hkv, rep, B, L, D).transpose(2, 0, 1, 3, 4).reshape(B, H, L, D)
-    lse = lse.reshape(Hkv, rep, B, L, 1).transpose(2, 0, 1, 3, 4).reshape(B, H, L, 1)
-    return o, lse
+    return mx.quantized_matmul(p, *v, transpose=False, group_size=group_size, bits=bits).astype(mx.float32), lse
+
+
+def _sliced_quantized(q, k, v, scale, group_size, bits):
+    Hkv, T = k[0].shape[1], k[0].shape[2]
+    qf = _fold(q, Hkv)
+    cut = lambda x, a: tuple(t[..., a : a + _CHUNK, :] for t in x)
+    parts = [_partial_quantized(qf, cut(k, a), cut(v, a), scale, group_size, bits) for a in range(0, T, _CHUNK)]
+    if len(parts) == 1:
+        o, tot = parts[0]
+    else:
+        tot = mx.logsumexp(mx.stack([l for _, l in parts]), axis=0)
+        o = sum(o * mx.exp(l - tot) for o, l in parts)
+    return _unfold(o, tot, q.shape, Hkv)
+
+
+_sliced_quantized_compiled = mx.compile(_sliced_quantized)
+
+
+def _shared_attention_quantized(q, k, v, scale, group_size, bits):
+    """_shared_attention over a quantized segment: matmuls read the packed K/V directly."""
+    fn = _sliced_quantized_compiled if k[0].shape[2] >= 2 * _CHUNK else _sliced_quantized
+    return fn(q, k, v, scale, group_size, bits)
 
 
 def _merge(parts):

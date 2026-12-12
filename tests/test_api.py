@@ -240,6 +240,19 @@ def test_quantized_snapshot(tmp_path=None):
     assert mx.array_equal(decode(loaded), got)
 
 
+def test_long_segment_split():
+    ctx = toks(13, 4100)  # attended in slices of 2048, 2048 and 4 keys
+    s = Session(MODEL)
+    root = s.new_branch()
+    root.feed(ctx)
+    a, b = root.fork(2)
+    a.feed(toks(14, 2))
+    b.feed(toks(15, 5))
+    oa, ob = s.generate([a, b], 5)
+    check(oa, a, ctx + toks(14, 2), 5)
+    check(ob, b, ctx + toks(15, 5), 5)
+
+
 def test_unsupported_model():
     class Fake:
         class args:
