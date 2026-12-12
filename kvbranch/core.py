@@ -35,19 +35,62 @@ _TAIL_STEP = 256
 # Storage
 # --------------------------------------------------------------------------------------
 class Segment:
-    """Immutable K/V for a run of consecutive positions, one (1, Hkv, S, D) pair per layer."""
+    """Immutable K/V for a run of consecutive positions, one (1, Hkv, S, D) pair per layer.
+
+    A quantized segment (bits set) stores each layer's K and V as mx.quantize triples
+    (packed weights, scales, biases), grouped along the head dimension.
+    """
 
     _ids = itertools.count()
 
-    def __init__(self, keys: List[mx.array], values: List[mx.array]):
+    def __init__(self, keys: list, values: list, bits: Optional[int] = None, group_size: int = 64):
         self.keys = keys
         self.values = values
-        self.length = keys[0].shape[2]
+        self.bits = bits
+        self.group_size = group_size
+        first = keys[0][1] if bits else keys[0]
+        self.length = first.shape[2]
         self.id = next(Segment._ids)
+
+    def kv(self, layer: int):
+        """Full-precision (K, V) for a layer, dequantizing if needed."""
+        k, v = self.keys[layer], self.values[layer]
+        if self.bits:
+            k = mx.dequantize(*k, group_size=self.group_size, bits=self.bits)
+            v = mx.dequantize(*v, group_size=self.group_size, bits=self.bits)
+        return k, v
 
     @property
     def nbytes(self) -> int:
-        return sum(k.nbytes + v.nbytes for k, v in zip(self.keys, self.values))
+        def nb(x):
+            return sum(a.nbytes for a in x) if isinstance(x, tuple) else x.nbytes
+
+        return sum(nb(k) + nb(v) for k, v in zip(self.keys, self.values))
+
+
+def merge_segments(segments: Sequence[Segment], bits: Optional[int] = None, group_size: int = 64) -> Segment:
+    """One new segment holding the given consecutive segments, optionally quantized to `bits` (4 or 8)."""
+    n_layers = len(segments[0].keys)
+    if bits:
+        D = segments[0].kv(0)[0].shape[-1]
+        for g in (group_size, 128, 64, 32):  # requested size, else the largest that divides D
+            if D % g == 0:
+                group_size = g
+                break
+        else:
+            raise ValueError(f"head dim {D} is not divisible by an mlx quantization group size (32, 64, 128)")
+    keys, values = [], []
+    for layer in range(n_layers):
+        kvs = [s.kv(layer) for s in segments]
+        k = kvs[0][0] if len(kvs) == 1 else mx.concatenate([a for a, _ in kvs], axis=2)
+        v = kvs[0][1] if len(kvs) == 1 else mx.concatenate([b for _, b in kvs], axis=2)
+        if bits:
+            k = tuple(mx.quantize(k, group_size=group_size, bits=bits))
+            v = tuple(mx.quantize(v, group_size=group_size, bits=bits))
+        keys.append(k)
+        values.append(v)
+        mx.eval(k, v)  # materialize layer by layer to keep the peak low
+    return Segment(keys, values, bits, group_size)
 
 
 class Tail:
@@ -146,6 +189,24 @@ class Branch:
             k.parent_id = self.id
         return kids
 
+    def compact(self, keep: Optional[Snapshot] = None, bits: Optional[int] = None, group_size: int = 64):
+        """Merge this branch's segments into one, to speed up branches with many small segments.
+
+        Segments in `keep` (a snapshot whose path starts this branch's path, usually the shared
+        context) stay shared; everything after it is copied into one private segment, optionally
+        quantized. Other branches and snapshots holding the old segments are unaffected.
+        """
+        self._check()
+        self._freeze_tail()
+        n = 0
+        if keep is not None:
+            n = len(keep.path)
+            if tuple(self.path[:n]) != tuple(keep.path):
+                raise ValueError("`keep` is not a prefix of this branch")
+        rest = self.path[n:]
+        if len(rest) > 1 or (rest and bits and rest[0].bits != bits):
+            self.path = self.path[:n] + [merge_segments(rest, bits, group_size)]
+
     def free(self):
         """Drop this branch's references; shared segments live on while other branches use them."""
         self.path, self.tail, self.logits, self.alive = [], None, None, False
@@ -215,14 +276,17 @@ class _Batch:
             br = self.branches[0]
             tk, tv = br.tail.view(layer, br.tail.length + L)
             if br.path:
-                tk = mx.concatenate([s.keys[layer] for s in br.path] + [tk], axis=2)
-                tv = mx.concatenate([s.values[layer] for s in br.path] + [tv], axis=2)
+                kvs = [s.kv(layer) for s in br.path]
+                tk = mx.concatenate([k for k, _ in kvs] + [tk], axis=2)
+                tv = mx.concatenate([v for _, v in kvs] + [tv], axis=2)
             return mx.fast.scaled_dot_product_attention(queries, tk, tv, scale=scale, mask="causal")
         parts = [[] for _ in range(B)]  # per branch: list of (o, lse)
         for seg, idx in self.segments:
-            k, v = seg.keys[layer], seg.values[layer]
             q = queries if len(idx) == B else queries[mx.array(idx)]
-            o, lse = _shared_attention(q, k, v, scale)
+            if seg.bits:
+                o, lse = _shared_attention_quantized(q, seg.keys[layer], seg.values[layer], scale, seg.group_size, seg.bits)
+            else:
+                o, lse = _shared_attention(q, seg.keys[layer], seg.values[layer], scale)
             for j, i in enumerate(idx):
                 parts[i].append((o[j], lse[j]))
         for i, br in enumerate(self.branches):
@@ -265,6 +329,22 @@ def _shared_attention(q, k, v, scale):
     s = (qf @ k.transpose(0, 1, 3, 2)).astype(mx.float32) * scale
     lse = mx.logsumexp(s, axis=-1, keepdims=True)
     o = (mx.exp(s - lse).astype(v.dtype) @ v).astype(mx.float32)
+    o = o.reshape(Hkv, rep, B, L, D).transpose(2, 0, 1, 3, 4).reshape(B, H, L, D)
+    lse = lse.reshape(Hkv, rep, B, L, 1).transpose(2, 0, 1, 3, 4).reshape(B, H, L, 1)
+    return o, lse
+
+
+def _shared_attention_quantized(q, k, v, scale, group_size, bits):
+    """_shared_attention over a quantized segment: matmuls read the packed K/V directly."""
+    B, H, L, D = q.shape
+    Hkv = k[0].shape[1]
+    rep = H // Hkv
+    qf = q.reshape(B, Hkv, rep, L, D).transpose(1, 2, 0, 3, 4).reshape(1, Hkv, rep * B * L, D)
+    qf = qf.astype(k[1].dtype)
+    s = mx.quantized_matmul(qf, *k, transpose=True, group_size=group_size, bits=bits).astype(mx.float32) * scale
+    lse = mx.logsumexp(s, axis=-1, keepdims=True)
+    p = mx.exp(s - lse).astype(v[1].dtype)
+    o = mx.quantized_matmul(p, *v, transpose=False, group_size=group_size, bits=bits).astype(mx.float32)
     o = o.reshape(Hkv, rep, B, L, D).transpose(2, 0, 1, 3, 4).reshape(B, H, L, D)
     lse = lse.reshape(Hkv, rep, B, L, 1).transpose(2, 0, 1, 3, 4).reshape(B, H, L, 1)
     return o, lse
@@ -334,17 +414,37 @@ class Session:
         checksum = mx.sum(first.reshape(-1)[:4096].astype(mx.float32)).item()
         return f"{getattr(self.model.args, 'model_type', '?')}|{len(leaves)}|{name}|{first.shape}|{checksum!r}"
 
-    def save(self, snapshot: Snapshot, path: str):
-        """Write a snapshot (its whole history, merged into one segment) to a .safetensors file."""
+    def compact(self, snapshot: Snapshot, bits: Optional[int] = None, group_size: int = 64) -> Snapshot:
+        """A new snapshot with the same state in one segment, optionally quantized to 4 or 8 bits.
+
+        Quantizing a long shared context cuts its memory to about 1/3.6 (8-bit) or 1/6.4 (4-bit) of
+        float16; attention reads it with quantized matmuls. Results are then close to, not identical
+        to, full precision. Drop references to the old snapshot to release its memory.
+        """
         if not snapshot.path:
             raise ValueError("snapshot is empty")
+        return Snapshot((merge_segments(snapshot.path, bits, group_size),), snapshot.logits)
+
+    def save(self, snapshot: Snapshot, path: str):
+        """Write a snapshot (its whole history, merged into one segment) to a .safetensors file.
+        A quantized snapshot is stored quantized."""
+        if not snapshot.path:
+            raise ValueError("snapshot is empty")
+        segs = snapshot.path
+        bits = segs[0].bits if len({s.bits for s in segs}) == 1 else None
+        seg = segs[0] if len(segs) == 1 else merge_segments(segs, bits, segs[0].group_size)
         arrays = {}
         for layer in range(self.n_layers):
-            arrays[f"k.{layer}"] = mx.concatenate([seg.keys[layer] for seg in snapshot.path], axis=2)
-            arrays[f"v.{layer}"] = mx.concatenate([seg.values[layer] for seg in snapshot.path], axis=2)
+            for name, x in (("k", seg.keys[layer]), ("v", seg.values[layer])):
+                if seg.bits:
+                    for part, a in zip(("w", "s", "b"), x):
+                        arrays[f"{name}.{layer}.{part}"] = a
+                else:
+                    arrays[f"{name}.{layer}"] = x
         if snapshot.logits is not None:
             arrays["logits"] = snapshot.logits
-        meta = {"format": "kvbranch-snapshot-1", "model": self._fingerprint(), "position": str(snapshot.position)}
+        meta = {"format": "kvbranch-snapshot-1", "model": self._fingerprint(), "position": str(snapshot.position),
+                "bits": str(seg.bits or 0), "group_size": str(seg.group_size)}
         mx.save_safetensors(path, arrays, metadata=meta)
 
     def load(self, path: str) -> Snapshot:
@@ -354,8 +454,14 @@ class Session:
             raise ValueError(f"{path} is not a kvbranch snapshot")
         if meta.get("model") != self._fingerprint():
             raise ValueError(f"{path} was saved from a different model")
-        seg = Segment([arrays[f"k.{i}"] for i in range(self.n_layers)],
-                      [arrays[f"v.{i}"] for i in range(self.n_layers)])
+        bits, gs = int(meta.get("bits", "0")) or None, int(meta.get("group_size", "64"))
+
+        def get(name, i):
+            if bits:
+                return tuple(arrays[f"{name}.{i}.{p}"] for p in ("w", "s", "b"))
+            return arrays[f"{name}.{i}"]
+
+        seg = Segment([get("k", i) for i in range(self.n_layers)], [get("v", i) for i in range(self.n_layers)], bits, gs)
         return Snapshot((seg,), arrays.get("logits"))
 
     def _forward(self, branches: List[Branch], tokens: mx.array) -> mx.array:

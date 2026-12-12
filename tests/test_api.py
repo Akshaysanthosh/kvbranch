@@ -188,6 +188,58 @@ def test_save_load_snapshot(tmp_path=None):
         pass
 
 
+def test_compact_is_exact():
+    s = Session(MODEL)
+    ctx = toks(9, 300)
+    root = s.new_branch()
+    root.feed(ctx)
+    base = root.snapshot()
+    a, b = root.fork(2)
+    for i in range(4):  # many small segments, as repeated snapshots leave behind
+        a.feed(toks(90 + i, 2))
+        a.snapshot()
+        b.feed(toks(90 + i, 2))
+    assert len(a.path) == 5
+    a.compact(keep=base)
+    assert len(a.path) == 2 and a.path[0] is base.path[0]  # shared context still shared
+    oa, ob = s.generate([a, b], 6)
+    assert oa == ob
+    check(oa, a, ctx + sum((toks(90 + i, 2) for i in range(4)), []), 6)
+    try:
+        b.compact(keep=a.snapshot())
+        raise AssertionError("expected ValueError for a snapshot that is not a prefix")
+    except ValueError:
+        pass
+
+
+def test_quantized_snapshot(tmp_path=None):
+    import os, tempfile
+    s = Session(MODEL)
+    root = s.new_branch()
+    root.feed(toks(5, 500))
+    full = root.snapshot()
+
+    def decode(snap):
+        kids = [s.new_branch(snap) for _ in range(3)]
+        for i, k in enumerate(kids):
+            k.feed(toks(50 + i, 1 + 2 * i))
+        s.step(kids, [5, 6, 7])  # decode path: quantized matmuls on the shared segment
+        return mx.stack([k.logits for k in kids])
+
+    ref = decode(full)
+    q8 = s.compact(full, bits=8)
+    assert q8.path[0].nbytes < 0.35 * full.path[0].nbytes
+    got = decode(q8)
+    assert mx.abs(got - ref).max().item() < 0.02
+    assert (mx.argmax(got, -1) == mx.argmax(ref, -1)).all().item()
+
+    path = os.path.join(str(tmp_path or tempfile.mkdtemp()), "q8.safetensors")
+    s.save(q8, path)
+    loaded = s.load(path)
+    assert loaded.path[0].bits == 8
+    assert mx.array_equal(decode(loaded), got)
+
+
 def test_unsupported_model():
     class Fake:
         class args:
