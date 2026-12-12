@@ -11,7 +11,7 @@ Fork, snapshot and roll back a model's KV cache on Apple silicon. 8 agent branch
 [![Built on MLX](https://img.shields.io/badge/built%20on-MLX-orange.svg)](https://github.com/ml-explore/mlx)
 [![Tests](https://github.com/Akshaysanthosh/kvbranch/actions/workflows/tests.yml/badge.svg)](https://github.com/Akshaysanthosh/kvbranch/actions/workflows/tests.yml)
 
-[Quick start](#quick-start) · [How it works](#how-it-works) · [Benchmarks](#benchmarks) · [Roadmap](#roadmap) · [Contributing](CONTRIBUTING.md)
+[Website](https://akshaysanthosh.github.io/kvbranch/) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Benchmarks](#benchmarks) · [Roadmap](#roadmap) · [Contributing](CONTRIBUTING.md)
 
 <img src="assets/memory.svg" alt="Peak memory for 8 branches of Qwen3-8B: 10.3 GB with kvbranch at 32K context, versus about 40 GB when the context is copied per branch" width="720">
 

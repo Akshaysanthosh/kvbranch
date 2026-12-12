@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kvbranch: branch your local LLM's memory</title>
+<meta name="description" content="Fork, snapshot and roll back a local LLM's KV cache on Apple silicon. 8 agent branches over a 32K-token context in 10.3 GB on a 24 GB MacBook.">
+<meta property="og:title" content="kvbranch: branch your local LLM's memory">
+<meta property="og:description" content="8 agent branches share one 32K-token context, stored once. 10.3 GB instead of ~40 GB on a 24 GB MacBook.">
+<meta property="og:image" content="https://akshaysanthosh.github.io/kvbranch/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600;700&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #f3f5f7;
+    --paper-2: #e6ebf0;
+    --ink: #13233a;
+    --graphite: #556173;
+    --rule: #c9d1db;
+    --cobalt: #2949c6;
+    --cobalt-soft: #dfe5fa;
+    --line: #8e9bad;
+    --measure: 68ch;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font: 400 17px/1.6 "IBM Plex Sans", system-ui, sans-serif;
+  }
+  a { color: var(--cobalt); text-underline-offset: 3px; }
+  a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px solid var(--cobalt); outline-offset: 3px; border-radius: 4px; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+  h1, h2 { font-family: "IBM Plex Sans Condensed", "IBM Plex Sans", sans-serif; letter-spacing: -0.01em; margin: 0; }
+  h1 { font-size: clamp(44px, 7.2vw, 88px); line-height: 0.98; font-weight: 700; max-width: 12ch; }
+  h2 { font-size: clamp(28px, 3.6vw, 40px); line-height: 1.08; font-weight: 600; max-width: 22ch; }
+  p { margin: 0 0 1em; max-width: var(--measure); }
+  code, pre { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 0.88em; }
+  :not(pre) > code { background: var(--paper-2); padding: 0.1em 0.35em; border-radius: 4px; }
+
+  /* top bar */
+  .top { display: flex; justify-content: space-between; align-items: center; padding: 22px 0; }
+  .wordmark { font: 600 20px/1 "IBM Plex Sans Condensed", sans-serif; color: var(--ink); text-decoration: none; }
+  .top nav a { margin-left: 22px; color: var(--graphite); text-decoration: none; font-size: 15px; }
+  .top nav a:hover { color: var(--ink); text-decoration: underline; }
+
+  /* hero */
+  .hero { padding: 56px 0 28px; }
+  .lede { font-size: clamp(19px, 2vw, 22px); line-height: 1.5; color: var(--graphite); margin-top: 26px; max-width: 46ch; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; border: 1.5px solid var(--ink); border-radius: 999px; padding: 11px 20px;
+         font: 500 16px/1 "IBM Plex Sans", sans-serif; color: var(--ink); background: transparent; text-decoration: none; cursor: pointer; }
+  .btn.primary { background: var(--ink); color: var(--paper); }
+  .btn code { background: none; padding: 0; font-size: 14px; overflow-wrap: anywhere; text-align: left; }
+  .btn:hover { background: var(--ink); color: var(--paper); }
+  .btn.primary:hover { background: var(--cobalt); border-color: var(--cobalt); }
+
+  /* branch map */
+  .map { margin: 44px 0 14px; display: grid; grid-template-columns: minmax(200px, 30%) 1fr; gap: 0 120px; position: relative; }
+  .trunk { background: var(--cobalt); color: #fff; border-radius: 10px; padding: 24px 22px; align-self: stretch;
+           display: flex; flex-direction: column; justify-content: center; position: relative; z-index: 1; }
+  .trunk strong { font: 700 clamp(34px, 4vw, 48px)/1 "IBM Plex Sans Condensed", sans-serif; display: block; }
+  .trunk span { display: block; margin-top: 10px; font-size: 15px; line-height: 1.45; color: #dfe5fa; }
+  .trunk .size { margin-top: 18px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.35); color: #fff; font-weight: 500; }
+  .branches { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; position: relative; z-index: 1; }
+  .branches details { border-bottom: 1px solid var(--rule); }
+  .branches summary { list-style: none; cursor: pointer; padding: 9px 0; display: flex; gap: 12px; align-items: baseline; font-weight: 500; }
+  .branches summary::-webkit-details-marker { display: none; }
+  .branches summary::after { content: "+"; margin-left: auto; color: var(--graphite); font-weight: 400; }
+  .branches details[open] summary::after { content: "–"; }
+  .branches summary:hover { color: var(--cobalt); }
+  .branches .answer { padding: 0 24px 14px 0; color: var(--graphite); font-size: 16px; }
+  .branches .answer p { margin: 0 0 0.6em; }
+  .wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; overflow: visible; }
+  .wires path { fill: none; stroke: var(--line); stroke-width: 1.5; }
+  .wires path.on { stroke: var(--cobalt); stroke-width: 2.5; }
+  .caption { font-size: 14px; color: var(--graphite); max-width: 80ch; }
+
+  /* sections */
+  section { padding: 84px 0 0; }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: start; }
+  .split h2 { margin-bottom: 22px; }
+
+  /* memory gauge */
+  .gauge { margin-top: 6px; }
+  .row { margin-bottom: 26px; }
+  .row .label { display: flex; justify-content: space-between; font-size: 15px; margin-bottom: 8px; }
+  .row .label b { font-weight: 600; }
+  .track { position: relative; height: 34px; }
+  .ram { position: absolute; inset: 0 auto 0 0; width: 60%; border: 1.5px dashed var(--ink); border-radius: 6px; }
+  .bar { position: absolute; top: 5px; bottom: 5px; left: 5px; border-radius: 4px; }
+  .bar.kv { background: var(--cobalt); }
+  .bar.copy { background: repeating-linear-gradient(45deg, var(--line) 0 2px, transparent 2px 7px); border: 1.5px solid var(--graphite); }
+  .ram-note { font-size: 14px; color: var(--graphite); margin-top: -8px; }
+
+  pre { background: var(--ink); color: #e9eef5; padding: 22px 24px; border-radius: 10px; overflow-x: auto; line-height: 1.55; margin: 0; }
+  pre .c { color: #93a3bd; }
+  pre .k { color: #a9bcff; }
+
+  table { border-collapse: collapse; width: 100%; font-size: 16px; }
+  th, td { text-align: left; padding: 11px 12px 11px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { font-weight: 500; color: var(--graphite); }
+  td.us { font-weight: 600; color: var(--cobalt); }
+
+  .issues { list-style: none; padding: 0; margin: 0; }
+  .issues li { border-bottom: 1px solid var(--rule); }
+  .issues a { display: grid; grid-template-columns: 48px 1fr auto; gap: 12px; padding: 14px 0; text-decoration: none; color: var(--ink); align-items: baseline; }
+  .issues a:hover .t { color: var(--cobalt); text-decoration: underline; }
+  .issues .n { color: var(--graphite); }
+  .issues .tag { font-size: 14px; color: var(--graphite); white-space: nowrap; }
+
+  footer { margin-top: 96px; padding: 28px 0 40px; border-top: 1px solid var(--rule); font-size: 15px; color: var(--graphite); display: flex; flex-wrap: wrap; gap: 8px 28px; }
+  footer a { color: var(--graphite); }
+
+  @media (max-width: 820px) {
+    .wrap { padding: 0 20px; }
+    .top nav a:not(.gh) { display: none; }
+    .map { grid-template-columns: 1fr; gap: 0; }
+    .trunk { border-radius: 10px 10px 0 0; }
+    .wires { display: none; }
+    .branches { border-left: 3px solid var(--cobalt); padding-left: 16px; gap: 0; padding-top: 6px; }
+    .split { grid-template-columns: 1fr; gap: 28px; }
+    .issues a { grid-template-columns: 40px 1fr; }
+    .issues .tag { grid-column: 2; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .wires path { stroke-dasharray: var(--len); stroke-dashoffset: var(--len); animation: grow 900ms cubic-bezier(.3,.7,.2,1) forwards; animation-delay: calc(var(--i) * 70ms + 150ms); }
+    @keyframes grow { to { stroke-dashoffset: 0; } }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="wordmark" href="./">kvbranch</a>
+    <nav aria-label="Page">
+      <a href="#memory">Memory</a>
+      <a href="#use">Use it</a>
+      <a href="#help">Help build it</a>
+      <a class="gh" href="https://github.com/Akshaysanthosh/kvbranch">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="hero">
+      <h1>Branch your local LLM's memory.</h1>
+      <p class="lede">kvbranch lets many agents explore from one long context on a MacBook. The context is stored once; each branch keeps only what it adds, and can fork again or roll back.</p>
+      <div class="actions">
+        <a class="btn primary" href="https://github.com/Akshaysanthosh/kvbranch">Star on GitHub</a>
+        <button class="btn" id="copy" type="button" aria-label="Copy the install command"><code>pip install git+https://github.com/Akshaysanthosh/kvbranch</code></button>
+      </div>
+    </div>
+
+    <div class="map" id="map">
+      <svg class="wires" id="wires" aria-hidden="true"></svg>
+      <div class="trunk" id="trunk">
+        <strong>32,768 tokens</strong>
+        <span>of the mlx-lm source code, read once by Qwen3-8B</span>
+        <span class="size">Stored once: 4.5 GB</span>
+      </div>
+      <ol class="branches" id="branches" aria-label="Eight branches of the shared context">
+__BRANCHES__
+      </ol>
+    </div>
+    <p class="caption">A real run on a 24 GB MacBook Pro (M4 Pro). Each question is its own branch of the same 32K-token context, and all eight decode together. Open one to read its answer; answers stop at 96 tokens.</p>
+
+    <section id="memory" class="split">
+      <div>
+        <h2>Eight branches, one copy of the context.</h2>
+        <p>Copying a 32K-token context for every branch needs about 40 GB, more than the laptop has. kvbranch shares it, so all eight branches together peak at 10.3 GB, model weights included.</p>
+        <p>Forking and snapshotting copy nothing and take a few milliseconds. Rolling back is instant, and rolling all eight back then regenerating reproduces every answer token for token.</p>
+      </div>
+      <div class="gauge" role="img" aria-label="Peak memory on a 24 GB Mac. At 32K context, copying per branch needs about 40 GB, which does not fit; kvbranch uses 10.3 GB. At 8K context, 15.1 GB copied versus 6.4 GB with kvbranch.">
+        <div class="row">
+          <div class="label"><span>32K context, copied per branch</span><b>~40 GB</b></div>
+          <div class="track"><div class="ram"></div><div class="bar copy" style="width:calc(100% - 5px)"></div></div>
+        </div>
+        <div class="row">
+          <div class="label"><span>32K context, kvbranch</span><b>10.3 GB</b></div>
+          <div class="track"><div class="ram"></div><div class="bar kv" style="width:calc(60% * 10.3 / 24 - 5px)"></div></div>
+        </div>
+        <div class="row">
+          <div class="label"><span>8K context, copied per branch</span><b>15.1 GB</b></div>
+          <div class="track"><div class="ram"></div><div class="bar copy" style="width:calc(60% * 15.1 / 24 - 5px)"></div></div>
+        </div>
+        <div class="row">
+          <div class="label"><span>8K context, kvbranch</span><b>6.4 GB</b></div>
+          <div class="track"><div class="ram"></div><div class="bar kv" style="width:calc(60% * 6.4 / 24 - 5px)"></div></div>
+        </div>
+        <p class="ram-note">The dashed box is the Mac's 24 GB of memory. The 40 GB bar is estimated from KV size, because it can't run.</p>
+      </div>
+    </section>
+
+    <section id="use" class="split">
+      <div>
+        <h2>A small API on top of mlx&#8209;lm.</h2>
+        <p>Load any standard mlx-lm model, feed the long context once, then fork. Branches can sit at different lengths and still decode in one batch; every step reads the shared context once for all of them.</p>
+        <p>Under the hood: immutable shared segments plus a private tail per branch, and attention computed once per segment and merged exactly with log-sum-exp. About 400 lines of Python, no changes to model code.</p>
+        <p><a href="https://github.com/Akshaysanthosh/kvbranch#how-it-works">How it works</a> and <a href="https://github.com/Akshaysanthosh/kvbranch/blob/main/experiments/SPIKE_RESULTS.md">the measurements</a> are in the repo.</p>
+      </div>
+<pre><code><span class="k">from</span> mlx_lm <span class="k">import</span> load
+<span class="k">from</span> kvbranch <span class="k">import</span> Session
+
+model, tok = load(<span class="k">"mlx-community/Qwen3-8B-4bit"</span>)
+s = Session(model, tok)
+
+root = s.new_branch()
+root.feed(tok.encode(repo_text))   <span class="c"># once</span>
+
+plans = root.fork(8)               <span class="c"># nothing copied</span>
+<span class="k">for</span> b, q <span class="k">in</span> zip(plans, questions):
+    b.feed(tok.encode(q))
+
+snaps = [b.snapshot() <span class="k">for</span> b <span class="k">in</span> plans]
+outs = s.generate(plans, max_tokens=<span class="k">256</span>)
+
+plans[3].rollback(snaps[3])        <span class="c"># undo</span></code></pre>
+    </section>
+
+    <section>
+      <h2>Measured, not promised.</h2>
+      <p>Qwen3-8B, 4-bit, MacBook Pro M4 Pro with 24 GB, eight branches.</p>
+      <table>
+        <thead><tr><th scope="col"></th><th scope="col">8K context</th><th scope="col">32K context</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Peak memory, kvbranch</th><td class="us">6.4 GB</td><td class="us">10.3 GB</td></tr>
+          <tr><th scope="row">Peak memory, copied per branch</th><td>15.1 GB</td><td>~40 GB, doesn't fit</td></tr>
+          <tr><th scope="row">Fork</th><td>under 1 ms</td><td>5–8 ms</td></tr>
+          <tr><th scope="row">All 8 branches decoding</th><td>107–118 tok/s</td><td>28–44 tok/s</td></tr>
+          <tr><th scope="row">1 branch, stock mlx-lm</th><td>about 40 tok/s</td><td>12–25 tok/s</td></tr>
+        </tbody>
+      </table>
+      <p class="caption" style="margin-top:14px">Speed on this laptop varies up to 2× between runs, so ranges come from alternating runs. At 32K, attention to the shared context is compute-bound; a faster Metal kernel is the next big win.</p>
+    </section>
+
+    <section id="help">
+      <h2>Help build it.</h2>
+      <p>Each change has to prove it matches plain mlx-lm token for token; the tests run in seconds on any Apple-silicon Mac. Start with one of these:</p>
+      <ul class="issues">
+        <li><a href="https://github.com/Akshaysanthosh/kvbranch/issues/3"><span class="n">#3</span><span class="t">Share your numbers from an M1, M2 or M3 Mac</span><span class="tag">good first issue</span></a></li>
+        <li><a href="https://github.com/Akshaysanthosh/kvbranch/issues/1"><span class="n">#1</span><span class="t">Add equivalence tests for Llama and Qwen2</span><span class="tag">good first issue</span></a></li>
+        <li><a href="https://github.com/Akshaysanthosh/kvbranch/issues/2"><span class="n">#2</span><span class="t">Test sampling in generate() and add top-p</span><span class="tag">good first issue</span></a></li>
+        <li><a href="https://github.com/Akshaysanthosh/kvbranch/issues/4"><span class="n">#4</span><span class="t">Register-blocked Metal kernel, about 2× faster at 32K</span><span class="tag">help wanted</span></a></li>
+        <li><a href="https://github.com/Akshaysanthosh/kvbranch/issues/5"><span class="n">#5</span><span class="t">Support hybrid models like Qwen3.5 and Mamba</span><span class="tag">help wanted</span></a></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <span>kvbranch is MIT licensed.</span>
+    <a href="https://github.com/Akshaysanthosh/kvbranch">Source on GitHub</a>
+    <a href="https://github.com/Akshaysanthosh/kvbranch/blob/main/CONTRIBUTING.md">Contributing</a>
+    <span>Built on <a href="https://github.com/ml-explore/mlx">MLX</a> and <a href="https://github.com/ml-explore/mlx-lm">mlx-lm</a>.</span>
+  </footer>
+</div>
+
+<script>
+  // Copy the install command.
+  const copy = document.getElementById("copy");
+  copy.addEventListener("click", async () => {
+    const code = copy.querySelector("code");
+    const text = code.textContent;
+    try { await navigator.clipboard.writeText(text); code.textContent = "Copied install command"; }
+    catch { code.textContent = "Select and copy: " + text; return; }
+    setTimeout(() => { code.textContent = text; }, 1800);
+  });
+
+  // Draw a wire from the trunk to each branch; highlight the open one.
+  const map = document.getElementById("map"), svg = document.getElementById("wires"),
+        trunk = document.getElementById("trunk"), items = [...document.querySelectorAll("#branches details")];
+  function draw(animate) {
+    if (getComputedStyle(svg).display === "none") return;
+    const m = map.getBoundingClientRect(), t = trunk.getBoundingClientRect();
+    const x0 = t.right - m.left, cy = t.top - m.top + t.height / 2;
+    svg.innerHTML = "";
+    items.forEach((d, i) => {
+      const s = d.querySelector("summary").getBoundingClientRect();
+      const x1 = s.left - m.left - 10, y1 = s.top - m.top + s.height / 2;
+      const y0 = cy + (i - (items.length - 1) / 2) * 6;  // fan out from the trunk's edge
+      const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      const k = (x1 - x0) * 0.5;
+      p.setAttribute("d", `M${x0},${y0} C${x0 + k},${y0} ${x1 - k},${y1} ${x1},${y1}`);
+      if (d.open) p.classList.add("on");
+      svg.appendChild(p);
+      if (animate) { p.style.setProperty("--len", p.getTotalLength()); p.style.setProperty("--i", i); }
+      else { p.style.animation = "none"; }
+    });
+  }
+  items.forEach(d => d.addEventListener("toggle", () => draw(false)));
+  window.addEventListener("resize", () => draw(false));
+  document.fonts.ready.then(() => draw(true));
+</script>
+</body>
+</html>
