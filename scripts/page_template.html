@@ -69,7 +69,9 @@
   .lane { padding: 16px 18px 36px 20px; border-right: 1px solid rgba(255,255,255,0.1); border-bottom: 1px solid rgba(255,255,255,0.1); min-height: 236px; position: relative; }
   .lane:nth-child(4n) { border-right: 0; }
   .lane .q { font-size: 14px; line-height: 1.4; color: var(--on-ink); font-weight: 500; margin: 0 0 10px; }
-  .lane .a { font: 400 13px/1.55 "IBM Plex Mono", monospace; color: var(--on-ink-2); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+  .lane .a { font: 400 13px/1.55 "IBM Plex Mono", monospace; color: var(--on-ink-2); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; display: grid; }
+  .lane .a > span { grid-area: 1 / 1; }
+  .lane .a .ghost { visibility: hidden; }
   .lane .a .cur { display: inline-block; width: 7px; height: 14px; background: var(--cobalt-light); vertical-align: -2px; margin-left: 1px; }
   .lane .tag { position: absolute; left: 20px; bottom: 12px; font-size: 12px; color: var(--on-ink-2); }
   .lane .stem { position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--cobalt); }
@@ -364,9 +366,10 @@ $("copy").addEventListener("click", async () => {
   const pct = gb => gb / 24 * 60;   // the 24 GB box is 60% of the meter
   const lanes = B.map(b => {
     const el = document.createElement("div"); el.className = "lane";
-    el.innerHTML = '<div class="stem"></div><span class="tag num"></span><p class="q"></p><p class="a"></p>';
+    el.innerHTML = '<div class="stem"></div><span class="tag num"></span><p class="q"></p><p class="a"><span class="ghost"></span><span class="live"></span></p>';
     el.querySelector(".q").textContent = b.q; $("lanes").appendChild(el);
-    return { el, a: el.querySelector(".a"), tag: el.querySelector(".tag"), b };
+    el.querySelector(".ghost").textContent = b.tokens.join("").replace(/^\s+/, "") + " ";  // reserves the final height
+    return { el, a: el.querySelector(".live"), tag: el.querySelector(".tag"), b };
   });
   const tailMax = D.kv_tails_gb, rest = D.peak_gb - D.weights_gb - D.kv_shared_gb - tailMax;
   $("scopy").style.width = pct(D.weights_gb + D.kv_if_copied_gb) + "%";
