@@ -5,6 +5,7 @@
 **`git branch` for your local LLM's memory.**<br>
 Fork, snapshot and roll back a model's KV cache on Apple silicon. 8 agent branches share one long context, stored once.
 
+[![PyPI](https://img.shields.io/pypi/v/kvbranch.svg)](https://pypi.org/project/kvbranch/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 [![Platform: Apple silicon](https://img.shields.io/badge/platform-Apple%20silicon-lightgrey.svg)](#install)
@@ -33,7 +34,7 @@ On a laptop, copying that context once per path is what runs you out of memory. 
 ## Install
 
 ```bash
-pip install git+https://github.com/Akshaysanthosh/kvbranch
+pip install kvbranch
 ```
 
 You need a Mac with Apple silicon and Python 3.10+. To work on the code instead:
