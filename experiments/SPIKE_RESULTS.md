@@ -90,3 +90,24 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 .venv/bin/python experiments/spike.py --model models/Qwen3-8B-4bit --ctx 8192 --branches 8
 .venv/bin/python experiments/spike.py --model models/Qwen3-8B-4bit --ctx 32768 --branches 8
 ```
+
+## Kernel work (round 3, v0.2): slicing beats a custom kernel, for now
+
+The single (32 rows x 32K) @ (32K x 128) matmul pair leaves most of the GPU idle. Attending the shared segment in 2,048-key slices (views of the segment, no copy, any length) and merging the slices' partial results by log-sum-exp keeps it busy. Wrapping that in `mx.compile` also fuses the softmax passes over the score matrix.
+
+Per layer at 32K, 8 branches, cold cache (`bench_split.py`, segments are views into padded buffers as `Tail.freeze` makes them):
+
+| Variant | ms per layer |
+|---|---|
+| v0.1: one matmul pair | 4.0 (4.6 at an uneven 32,771 keys) |
+| v0.1, compiled | 3.5 |
+| 2,048-key slices, compiled | **2.5** (2.4 at 32,771 keys) |
+| Equal chunks via `reshape` (only when the length divides) | 2.3 |
+
+End to end on Qwen3-8B 4-bit with 8 branches, A/B in one process (`ab_attention.py`): **37.9 → 57.0 tok/s total at 32K, 88.9 → 105.8 at 8K**. With the shared context quantized to 8 bits (`bench_quant.py`): 73 tok/s at 32K, 8.4 GB peak.
+
+Two traps on the way:
+- `reshape` on a segment view (a slice of the tail's padded buffer) would copy the whole segment every step. Slicing along the key axis keeps views.
+- `mx.as_strided` on such a view returns wrong values, because the input is made contiguous first.
+
+Issue #4's target of about 1.5 ms per layer is still open. That last stretch needs a hand-written kernel.

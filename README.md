@@ -27,7 +27,8 @@ On a laptop, copying that context once per path is what runs you out of memory. 
 - **Roll back for free.** Return any branch to any snapshot, its own or another branch's.
 - **Decode branches together.** Branches at different lengths decode in one batch, and the shared context is read once per step for all of them.
 - **Exact.** Forked branches match plain mlx-lm token for token in float32 tests.
-- **Small.** About 400 lines of Python on top of [mlx-lm](https://github.com/ml-explore/mlx-lm). No changes to model code.
+- **Built for agents.** Beam search, multiple-choice scoring, snapshots on disk, and an OpenAI-compatible server whose `n` completions fork from one prefill.
+- **Small.** About 1,000 lines of Python on top of [mlx-lm](https://github.com/ml-explore/mlx-lm). No changes to model code.
 
 ## Install
 
@@ -67,12 +68,35 @@ deeper = plans[5].fork(2)                     # branches can fork again
 print(session.memory(plans))                  # shared bytes counted once
 ```
 
+More from the same session:
+
+```python
+from kvbranch import beam_search, score
+
+scores = score(session, root, [tok.encode(o) for o in options])   # rank answers, prompt fed once
+beams = beam_search(session, root, width=4, max_tokens=64)        # beams share their history
+
+session.save(root.snapshot(), "codebase.safetensors")             # prefill once, reuse tomorrow
+snap = session.load("codebase.safetensors")
+small = session.compact(snap, bits=8)                             # 8-bit shared context: ~half the memory
+worker = session.new_branch(small)
+```
+
+Or run it as a server any OpenAI client can talk to:
+
+```bash
+python -m kvbranch.server --model mlx-community/Qwen3-8B-4bit --port 8080
+```
+
+`n` > 1 prefills the prompt once and decodes the completions as forks of it. Prompts and finished conversations are kept as snapshots, so the next turn of a chat, or the next agent with the same system prompt, prefills only what is new. A 2.8K-token prompt that takes 8.8 s the first time answers in 0.9 s the second.
+
 Runnable versions:
 
 | Example | What it shows |
 |---|---|
 | [`examples/quickstart.py`](examples/quickstart.py) | One story, three endings in different styles, a rollback. Uses Qwen3-0.6B by default (~0.4 GB download). |
 | [`examples/code_review.py`](examples/code_review.py) | 32K tokens of the mlx-lm source in context, 8 reviewer branches each answering a different question. |
+| [`examples/search.py`](examples/search.py) | Multiple-choice scoring and beam search from one shared prompt. |
 
 Sample output from `code_review.py` on Qwen3-8B, where each answer comes from its own branch of one shared context:
 
@@ -85,13 +109,19 @@ Sample output from `code_review.py` on Qwen3-8B, where each answer comes from it
 | Call | What it does | Cost |
 |---|---|---|
 | `Session(model, tokenizer)` | Wrap a loaded mlx-lm model | – |
-| `session.new_branch()` | An empty branch | – |
+| `session.new_branch(snapshot=None)` | An empty branch, or one starting from a snapshot | – |
 | `branch.feed(tokens)` | Append tokens (prefill); sets `branch.logits` | normal prefill |
 | `branch.fork(n)` | `n` children that share everything `branch` has seen | O(layers), no copy |
 | `branch.snapshot()` | A save point | O(layers), no copy |
 | `branch.rollback(snap)` | Return to any snapshot | O(1) |
 | `branch.free()` | Drop the branch; shared history lives on while others use it | – |
 | `session.generate(branches, max_tokens, sampler=None)` | Decode all branches together until EOS or `max_tokens` | one batched step per token |
+| `session.step(branches, tokens)` | Append one given token to each branch | one batched step |
+| `score(session, branch, continuations)` | Log-probability of each continuation after `branch` | batched, no copy |
+| `beam_search(session, branch, width, max_tokens)` | Beam search; beams fork only where they split | one batched step per token |
+| `session.save(snap, path)` / `session.load(path)` | Snapshot to and from a safetensors file; load checks the model | one write / read |
+| `branch.compact(keep=None, bits=None)` | Merge the branch's own segments into one, keeping `keep` shared | one copy of those segments |
+| `session.compact(snap, bits=8)` | The same state in one segment, optionally 8- or 4-bit | one copy |
 | `session.memory(branches)` | Bytes held, shared parts counted once, vs. copying | – |
 
 ## How it works
@@ -121,45 +151,54 @@ MacBook Pro M4 Pro (16-core GPU, 24 GB), Qwen3-8B 4-bit, 8 branches:
 | Peak memory, **kvbranch** | **6.4 GB** | **10.3 GB** |
 | Peak memory, context copied per branch | 15.1 GB | ~40 GB (doesn't fit) |
 | Fork | < 1 ms | 5–8 ms |
-| Decode, all 8 branches together | 107–118 tok/s | 28–44 tok/s |
+| Decode, all 8 branches together | **106 tok/s** | **57–60 tok/s** |
+| Decode, all 8, shared context in 8-bit | – | 73 tok/s, 8.4 GB peak |
 | Decode, 1 branch, stock mlx-lm | ~40 tok/s | 12–25 tok/s |
 
-- At 32K, the 8 branches together decode faster than one branch does alone.
-- Speed on this laptop varies up to 2× between runs, so the ranges come from interleaved runs.
-- The lower 32K figure is from runs where branches finished early and left the batch.
+- At 32K, the 8 branches together decode several times faster than one branch alone.
+- v0.2 attends long shared segments in 2K-key slices under `mx.compile`: 38 → 57 tok/s at 32K and 89 → 106 tok/s at 8K, measured A/B in one process.
+- The code-review demo reports about 42 tok/s at 32K (27.6 in v0.1): its branches stop at different times and leave the batch, so later steps decode fewer rows.
+- The 8-bit context's output is close to float16's but not identical (all 64 tokens matched in 4 of 8 branches).
+- Speed on this laptop varies between runs, so comparisons come from interleaved runs.
 
 Reproduce:
 
 ```bash
-python examples/code_review.py --ctx 32768                                   # API, real model
-python experiments/spike.py --model mlx-community/Qwen3-8B-4bit --ctx 8192   # shared vs. copied
+python examples/code_review.py --ctx 32768                                    # API, real model
+python experiments/ab_attention.py --ctx 32768                                # v0.1 vs v0.2 attention
+python experiments/bench_quant.py --ctx 32768                                 # float16 vs 8-bit vs 4-bit context
+python experiments/spike.py --model mlx-community/Qwen3-8B-4bit --ctx 8192    # shared vs. copied
 ```
 
 Full numbers, the Metal kernel experiments and why 32K decode is compute-bound rather than memory-bound: [experiments/SPIKE_RESULTS.md](experiments/SPIKE_RESULTS.md).
 
 ## Correctness
 
-- [`tests/test_api.py`](tests/test_api.py) has 8 tests on a random-weight float32 Qwen3. In each, forked, nested-forked, rolled-back and uneven-length batched branches must match plain mlx-lm on the same token sequence: **identical tokens, logits within 2e-4**.
+- 26 tests run on random-weight float32 models, no download needed. Forked, nested-forked, rolled-back, saved-and-loaded and uneven-length batched branches must match plain mlx-lm on the same token sequence: **identical tokens, logits within 2e-4**. The same checks run on every hybrid architecture ([`tests/test_models.py`](tests/test_models.py)), and beam search and scoring are compared with plain mlx-lm using a copied cache per candidate.
 - Deliberately broken versions of the code (dropping a segment, giving every branch the same position, an off-by-one in the tail) fail the tests.
 - In bf16, branches drift from an unforked run about as much as plain mlx-lm batching does, because batch size changes rounding. Rolling all 8 branches back and regenerating them as the same batch reproduces **8/8 answers token for token**.
 
 ## Supported models
 
-Standard-attention mlx-lm models: `qwen3`, `qwen2`, `llama`, `mistral`, `phi3`, `granite`, `olmo2`.
+- **Standard attention:** `qwen3`, `qwen3_moe`, `qwen2`, `llama`, `mistral`, `phi3`, `granite`, `olmo2`.
+- **Hybrid, with recurrent layers:** `qwen3_5`, `qwen3_5_moe`, `qwen3_next` (Gated DeltaNet), `lfm2` (short convolutions), `nemotron_h`, `granitemoehybrid` (Mamba2). Each branch keeps its own fixed-size recurrent state; forks share it until they diverge, and snapshots include it.
 
-Hybrid and recurrent models (Qwen3.5 Gated DeltaNet, Mamba) and sliding-window caches raise `NotImplementedError` rather than give wrong answers. They need recurrent-state snapshots, which is on the roadmap.
+Sliding-window caches (Gemma 3) raise `NotImplementedError` rather than give wrong answers. Hybrid support is tested on small random models of each architecture; reports from real checkpoints are welcome.
 
 ## Roadmap
 
 - [x] Fork, snapshot, rollback and free, with batched decode
 - [x] Nested forks and uneven branch lengths
 - [x] Fused Metal prefix-attention kernels v1–v4 ([experiments](experiments/))
-- [ ] **Register-blocked Metal kernel**: about 2× faster decode at 32K. See SPIKE_RESULTS.md for the plan.
-- [ ] Recurrent-state snapshots for hybrid models (Qwen3.5, Mamba)
-- [ ] Segment compaction when a branch accumulates many snapshots
-- [ ] Quantized KV segments (4- and 8-bit)
-- [ ] Save and load segments to disk, so a long context is prefilled once and reused across sessions
-- [ ] Agent integrations: best-of-N, tree search and an OpenAI-compatible server with `fork` and `rollback`
+- [x] Sliced, compiled shared attention: 1.5× faster decode at 32K
+- [x] Recurrent-state snapshots for hybrid models (Qwen3.5, Qwen3-Next, LFM2, Nemotron-H, Granite-4)
+- [x] Segment compaction and quantized (8- and 4-bit) shared segments
+- [x] Save and load snapshots to disk
+- [x] Beam search, multiple-choice scoring and an OpenAI-compatible server with a prefix cache
+- [ ] **Hand-written Metal kernel** for the last step to ~1.5 ms per layer at 32K (now ~2.5 ms, from 4.0; #4)
+- [ ] Sliding-window layers (Gemma 3)
+- [ ] Server: batching across concurrent requests
+- [ ] Adapters for agent frameworks and structured generation (outlines, exo)
 - [ ] Batch-invariant kernels for bit-exact bf16 branches
 
 Want one of these? Open an issue to claim it. See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -167,7 +206,8 @@ Want one of these? Open an issue to claim it. See [CONTRIBUTING.md](CONTRIBUTING
 ## Project layout
 
 ```
-kvbranch/        the library (core.py: segments, branches, cascade attention)
+kvbranch/        the library: core.py (segments, branches, cascade attention),
+                 search.py (score, beam search), server.py (OpenAI-compatible server)
 tests/           equivalence tests against plain mlx-lm (no download needed)
 examples/        quickstart and the 32K code-review demo
 experiments/     the original spike, Metal kernels v1–v4, benchmarks, results
