@@ -7,7 +7,7 @@ Thanks for helping! kvbranch is small on purpose: one library file, tests that n
 ```bash
 git clone https://github.com/Akshaysanthosh/kvbranch && cd kvbranch
 python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
-.venv/bin/pytest            # about 30 s, random-weight model, no download
+.venv/bin/pytest            # a few seconds, random-weight model, no download
 ```
 
 You need a Mac with Apple silicon.
