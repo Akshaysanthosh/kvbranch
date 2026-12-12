@@ -27,7 +27,7 @@ from typing import Callable, List, Optional, Sequence
 
 import mlx.core as mx
 
-SUPPORTED_MODEL_TYPES = {"qwen3", "qwen2", "llama", "mistral", "phi3", "granite", "olmo2"}
+SUPPORTED_MODEL_TYPES = {"qwen3", "qwen3_moe", "qwen2", "llama", "mistral", "phi3", "granite", "olmo2"}
 _TAIL_STEP = 256
 
 
