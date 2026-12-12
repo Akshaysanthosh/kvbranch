@@ -14,121 +14,171 @@
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600;700&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
 <style>
   :root {
-    --paper: #f3f5f7;
-    --paper-2: #e6ebf0;
-    --ink: #13233a;
-    --graphite: #556173;
-    --rule: #c9d1db;
-    --cobalt: #2949c6;
-    --cobalt-soft: #dfe5fa;
-    --line: #8e9bad;
-    --measure: 68ch;
+    --paper: #f3f5f7; --paper-2: #e6ebf0; --ink: #13233a; --graphite: #556173;
+    --rule: #c9d1db; --cobalt: #2949c6; --cobalt-light: #9db0ff;
+    --on-ink: #e9eef5; --on-ink-2: #a3b1c6; --line: #8e9bad; --measure: 68ch;
   }
   * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; }
-  body {
-    margin: 0; background: var(--paper); color: var(--ink);
-    font: 400 17px/1.6 "IBM Plex Sans", system-ui, sans-serif;
-  }
+  html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 400 17px/1.6 "IBM Plex Sans", system-ui, sans-serif; }
   a { color: var(--cobalt); text-underline-offset: 3px; }
-  a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px solid var(--cobalt); outline-offset: 3px; border-radius: 4px; }
-  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+  :focus-visible { outline: 3px solid var(--cobalt); outline-offset: 3px; border-radius: 4px; }
+  .dark :focus-visible { outline-color: var(--cobalt-light); }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 0 28px; }
   h1, h2 { font-family: "IBM Plex Sans Condensed", "IBM Plex Sans", sans-serif; letter-spacing: -0.01em; margin: 0; }
-  h1 { font-size: clamp(44px, 7.2vw, 88px); line-height: 0.98; font-weight: 700; max-width: 12ch; }
-  h2 { font-size: clamp(28px, 3.6vw, 40px); line-height: 1.08; font-weight: 600; max-width: 22ch; }
+  h1 { font-size: clamp(42px, 6.6vw, 84px); line-height: 0.98; font-weight: 700; max-width: 14ch; }
+  h2 { font-size: clamp(30px, 3.8vw, 44px); line-height: 1.06; font-weight: 600; max-width: 22ch; margin-bottom: 20px; }
   p { margin: 0 0 1em; max-width: var(--measure); }
   code, pre { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 0.88em; }
   :not(pre) > code { background: var(--paper-2); padding: 0.1em 0.35em; border-radius: 4px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-  /* top bar */
   .top { display: flex; justify-content: space-between; align-items: center; padding: 22px 0; }
   .wordmark { font: 600 20px/1 "IBM Plex Sans Condensed", sans-serif; color: var(--ink); text-decoration: none; }
   .top nav a { margin-left: 22px; color: var(--graphite); text-decoration: none; font-size: 15px; }
   .top nav a:hover { color: var(--ink); text-decoration: underline; }
 
-  /* hero */
-  .hero { padding: 56px 0 28px; }
-  .lede { font-size: clamp(19px, 2vw, 22px); line-height: 1.5; color: var(--graphite); margin-top: 26px; max-width: 46ch; }
-  .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
+  .hero { padding: 40px 0 34px; display: grid; grid-template-columns: 1.3fr 1fr; gap: 48px; align-items: end; }
+  .lede { font-size: clamp(19px, 2vw, 21px); line-height: 1.5; color: var(--graphite); margin: 0; max-width: 44ch; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 26px; }
   .btn { display: inline-flex; align-items: center; gap: 10px; border: 1.5px solid var(--ink); border-radius: 999px; padding: 11px 20px;
          font: 500 16px/1 "IBM Plex Sans", sans-serif; color: var(--ink); background: transparent; text-decoration: none; cursor: pointer; }
   .btn.primary { background: var(--ink); color: var(--paper); }
-  .btn code { background: none; padding: 0; font-size: 14px; overflow-wrap: anywhere; text-align: left; }
+  .btn code { background: none; padding: 0; font-size: 14px; }
   .btn:hover { background: var(--ink); color: var(--paper); }
   .btn.primary:hover { background: var(--cobalt); border-color: var(--cobalt); }
 
-  /* branch map */
-  .map { margin: 44px 0 14px; display: grid; grid-template-columns: minmax(200px, 30%) 1fr; gap: 0 120px; position: relative; }
-  .trunk { background: var(--cobalt); color: #fff; border-radius: 10px; padding: 24px 22px; align-self: stretch;
-           display: flex; flex-direction: column; justify-content: center; position: relative; z-index: 1; }
-  .trunk strong { font: 700 clamp(34px, 4vw, 48px)/1 "IBM Plex Sans Condensed", sans-serif; display: block; }
-  .trunk span { display: block; margin-top: 10px; font-size: 15px; line-height: 1.45; color: #dfe5fa; }
-  .trunk .size { margin-top: 18px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.35); color: #fff; font-weight: 500; }
-  .branches { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; position: relative; z-index: 1; }
-  .branches details { border-bottom: 1px solid var(--rule); }
-  .branches summary { list-style: none; cursor: pointer; padding: 9px 0; display: flex; gap: 12px; align-items: baseline; font-weight: 500; }
-  .branches summary::-webkit-details-marker { display: none; }
-  .branches summary::after { content: "+"; margin-left: auto; color: var(--graphite); font-weight: 400; }
-  .branches details[open] summary::after { content: "–"; }
-  .branches summary:hover { color: var(--cobalt); }
-  .branches .answer { padding: 0 24px 14px 0; color: var(--graphite); font-size: 16px; }
-  .branches .answer p { margin: 0 0 0.6em; }
-  .wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; overflow: visible; }
-  .wires path { fill: none; stroke: var(--line); stroke-width: 1.5; }
-  .wires path.on { stroke: var(--cobalt); stroke-width: 2.5; }
-  .caption { font-size: 14px; color: var(--graphite); max-width: 80ch; }
+  /* replay */
+  .replay { background: var(--ink); color: var(--on-ink); border-radius: 14px; overflow: hidden; }
+  .rp-head { display: flex; flex-wrap: wrap; gap: 10px 28px; align-items: center; justify-content: space-between; padding: 20px 24px 16px; border-bottom: 1px solid rgba(255,255,255,0.12); }
+  .rp-title { font: 600 19px/1.3 "IBM Plex Sans Condensed", sans-serif; }
+  .rp-title span { color: var(--on-ink-2); font: 400 15px/1.4 "IBM Plex Sans", sans-serif; display: block; margin-top: 3px; }
+  .rp-controls { display: flex; gap: 8px; }
+  .chip { border: 1.5px solid rgba(255,255,255,0.35); color: var(--on-ink); background: transparent; border-radius: 999px; padding: 7px 14px; font: 500 14px/1 "IBM Plex Sans", sans-serif; cursor: pointer; }
+  .chip:hover { border-color: var(--on-ink); }
+  .chip[aria-pressed="true"] { background: var(--on-ink); color: var(--ink); border-color: var(--on-ink); }
+  .trunkline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 14px 24px; font-size: 15px; color: var(--on-ink-2); border-bottom: 1px solid rgba(255,255,255,0.12); }
+  .trunkbar { flex: 1 1 120px; height: 10px; border-radius: 5px; background: var(--cobalt); position: relative; overflow: hidden; }
+  .trunkbar i { position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,0.45), transparent); transform: translateX(-100%); }
+  .forked .trunkbar i { animation: sweep 900ms ease-out 1; }
+  @keyframes sweep { to { transform: translateX(100%); } }
+  .trunkline b { color: var(--on-ink); font-weight: 500; }
+  .lanes { display: grid; grid-template-columns: repeat(4, 1fr); }
+  .lane { padding: 16px 18px 36px 20px; border-right: 1px solid rgba(255,255,255,0.1); border-bottom: 1px solid rgba(255,255,255,0.1); min-height: 236px; position: relative; }
+  .lane:nth-child(4n) { border-right: 0; }
+  .lane .q { font-size: 14px; line-height: 1.4; color: var(--on-ink); font-weight: 500; margin: 0 0 10px; }
+  .lane .a { font: 400 13px/1.55 "IBM Plex Mono", monospace; color: var(--on-ink-2); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+  .lane .a .cur { display: inline-block; width: 7px; height: 14px; background: var(--cobalt-light); vertical-align: -2px; margin-left: 1px; }
+  .lane .tag { position: absolute; left: 20px; bottom: 12px; font-size: 12px; color: var(--on-ink-2); }
+  .lane .stem { position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--cobalt); }
+  .lane.done .stem { background: rgba(157,176,255,0.3); }
+  .rp-foot { padding: 26px 24px 22px; display: grid; grid-template-columns: 1fr auto; gap: 18px 36px; align-items: start; }
+  .stats { display: grid; grid-template-columns: repeat(4, auto); gap: 2px 28px; text-align: right; }
+  .stats div { font: 600 26px/1.1 "IBM Plex Sans Condensed", sans-serif; }
+  .stats span { font-size: 13px; line-height: 1.4; color: var(--on-ink-2); }
+  .mem .row { display: grid; grid-template-columns: 170px 1fr; gap: 14px; align-items: center; margin-bottom: 14px; font-size: 14px; color: var(--on-ink-2); }
+  .mem .row b { color: var(--on-ink); font-weight: 500; }
+  .meter { position: relative; height: 22px; }
+  .box { position: absolute; top: -4px; bottom: -4px; left: 0; width: 60%; border: 1.5px dashed rgba(255,255,255,0.55); border-radius: 6px; }
+  .box::after { content: "24 GB Mac"; position: absolute; right: 6px; top: -20px; font-size: 12px; color: var(--on-ink-2); }
+  .row + .row .box::after { content: none; }
+  .seg { position: absolute; top: 0; bottom: 0; border-radius: 3px; transition: width 120ms linear, left 120ms linear; }
+  .seg.w { background: #5f6f88; } .seg.s { background: var(--cobalt); } .seg.t { background: var(--cobalt-light); } .seg.r { background: #3a4b66; }
+  .seg.copy { background: repeating-linear-gradient(45deg, #7b8aa3 0 2px, transparent 2px 7px); border: 1.5px solid #7b8aa3; }
+  .overrun { overflow: hidden; margin-right: -24px; padding: 4px 24px 4px 0; -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); mask-image: linear-gradient(90deg, #000 85%, transparent); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--on-ink-2); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .rp-note { font-size: 14px; color: var(--graphite); margin-top: 14px; max-width: 92ch; }
 
-  /* sections */
-  section { padding: 84px 0 0; }
+  section { padding: 96px 0 0; }
   .split { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: start; }
-  .split h2 { margin-bottom: 22px; }
 
-  /* memory gauge */
-  .gauge { margin-top: 6px; }
-  .row { margin-bottom: 26px; }
-  .row .label { display: flex; justify-content: space-between; font-size: 15px; margin-bottom: 8px; }
-  .row .label b { font-weight: 600; }
-  .track { position: relative; height: 34px; }
-  .ram { position: absolute; inset: 0 auto 0 0; width: 60%; border: 1.5px dashed var(--ink); border-radius: 6px; }
-  .bar { position: absolute; top: 5px; bottom: 5px; left: 5px; border-radius: 4px; }
-  .bar.kv { background: var(--cobalt); }
-  .bar.copy { background: repeating-linear-gradient(45deg, var(--line) 0 2px, transparent 2px 7px); border: 1.5px solid var(--graphite); }
-  .ram-note { font-size: 14px; color: var(--graphite); margin-top: -8px; }
+  /* how it works */
+  .how { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); background: #fff; border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; margin-top: 8px; }
+  .how pre { margin: 0; background: var(--ink); color: #cfd8e6; padding: 22px 0; font-size: 14px; line-height: 1.9; overflow-x: auto; }
+  .how pre .l { display: block; padding: 0 22px; border-left: 3px solid transparent; transition: background 200ms, color 200ms; }
+  .how pre .l.on { background: rgba(157,176,255,0.14); border-left-color: var(--cobalt-light); color: #fff; }
+  .how pre .c { color: #8796ae; }
+  .stage { padding: 22px 24px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .steps, .macs { display: flex; flex-wrap: wrap; gap: 8px; }
+  .step { border: 1.5px solid var(--rule); background: var(--paper); color: var(--ink); border-radius: 999px; padding: 7px 14px; font: 500 14px/1 "IBM Plex Sans", sans-serif; cursor: pointer; }
+  .step:hover { border-color: var(--ink); }
+  .step[aria-current], .step[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .diagram { width: 100%; height: auto; display: block; }
+  .diagram text { font: 500 13px "IBM Plex Sans", sans-serif; fill: var(--ink); }
+  .diagram .lbl { fill: var(--graphite); font-weight: 400; }
+  .diagram .segtext { fill: #fff; }
+  .diagram .grow { transform-box: fill-box; transform-origin: left; animation: grow 450ms cubic-bezier(.3,.7,.2,1); }
+  @keyframes grow { from { transform: scaleX(0.2); opacity: 0.3; } }
+  @media (prefers-reduced-motion: reduce) { .diagram .grow, .forked .trunkbar i { animation: none; } }
+  .explain { min-height: 5em; font-size: 16px; margin: 0; }
+  .counter { display: flex; flex-wrap: wrap; gap: 8px 28px; font-size: 14px; color: var(--graphite); border-top: 1px solid var(--rule); padding-top: 12px; }
+  .counter b { display: block; font: 600 22px/1.1 "IBM Plex Sans Condensed", sans-serif; color: var(--ink); }
+  .counter .us b { color: var(--cobalt); }
 
-  pre { background: var(--ink); color: #e9eef5; padding: 22px 24px; border-radius: 10px; overflow-x: auto; line-height: 1.55; margin: 0; }
-  pre .c { color: #93a3bd; }
-  pre .k { color: #a9bcff; }
+  /* calculator */
+  .calc { display: grid; grid-template-columns: 320px 1fr; gap: 56px; align-items: start; }
+  .ctl { margin-bottom: 26px; }
+  .ctl label, .ctl .lab { display: flex; justify-content: space-between; font-size: 15px; margin-bottom: 8px; }
+  .ctl b { font-weight: 600; }
+  input[type=range] { width: 100%; accent-color: var(--cobalt); }
+  .bars .row { margin-bottom: 26px; }
+  .bars .label { display: flex; justify-content: space-between; font-size: 15px; margin-bottom: 8px; }
+  .bars .label b { font-weight: 600; }
+  .track { position: relative; height: 34px; overflow: hidden; }
+  .track .ram { position: absolute; top: 0; bottom: 0; left: 0; border: 1.5px dashed var(--ink); border-radius: 6px; z-index: 2; pointer-events: none; transition: width 250ms; }
+  .track .bar { position: absolute; top: 5px; bottom: 5px; left: 5px; border-radius: 4px; transition: width 250ms cubic-bezier(.3,.7,.2,1); }
+  .track .bar.kv { background: var(--cobalt); }
+  .track .bar.copy { background: repeating-linear-gradient(45deg, var(--line) 0 2px, transparent 2px 7px); border: 1.5px solid var(--graphite); }
+  .verdict { font-size: 17px; }
+  .verdict b { color: var(--cobalt); }
 
+  pre.code { background: var(--ink); color: #e9eef5; padding: 22px 24px; border-radius: 12px; overflow-x: auto; line-height: 1.6; margin: 0; }
+  pre.code .c { color: #93a3bd; } pre.code .k { color: #a9bcff; }
   table { border-collapse: collapse; width: 100%; font-size: 16px; }
   th, td { text-align: left; padding: 11px 12px 11px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
   th { font-weight: 500; color: var(--graphite); }
   td.us { font-weight: 600; color: var(--cobalt); }
+  .caption { font-size: 14px; color: var(--graphite); max-width: 92ch; }
 
   .issues { list-style: none; padding: 0; margin: 0; }
   .issues li { border-bottom: 1px solid var(--rule); }
   .issues a { display: grid; grid-template-columns: 48px 1fr auto; gap: 12px; padding: 14px 0; text-decoration: none; color: var(--ink); align-items: baseline; }
   .issues a:hover .t { color: var(--cobalt); text-decoration: underline; }
-  .issues .n { color: var(--graphite); }
-  .issues .tag { font-size: 14px; color: var(--graphite); white-space: nowrap; }
-
+  .issues .n, .issues .tag { color: var(--graphite); }
+  .issues .tag { font-size: 14px; white-space: nowrap; }
   footer { margin-top: 96px; padding: 28px 0 40px; border-top: 1px solid var(--rule); font-size: 15px; color: var(--graphite); display: flex; flex-wrap: wrap; gap: 8px 28px; }
   footer a { color: var(--graphite); }
 
+  @media (max-width: 1000px) {
+    .lanes { grid-template-columns: repeat(2, 1fr); }
+    .lane:nth-child(4n) { border-right: 1px solid rgba(255,255,255,0.1); }
+    .lane:nth-child(2n) { border-right: 0; }
+    .lane { min-height: 0; }
+    .rp-foot { grid-template-columns: 1fr; }
+    .stats { text-align: left; justify-content: start; }
+    .how { grid-template-columns: 1fr; }
+    .calc { grid-template-columns: 1fr; gap: 12px; }
+  }
   @media (max-width: 820px) {
-    .wrap { padding: 0 20px; }
+    .wrap { padding: 0 18px; }
     .top nav a:not(.gh) { display: none; }
-    .map { grid-template-columns: 1fr; gap: 0; }
-    .trunk { border-radius: 10px 10px 0 0; }
-    .wires { display: none; }
-    .branches { border-left: 3px solid var(--cobalt); padding-left: 16px; gap: 0; padding-top: 6px; }
+    .hero { grid-template-columns: 1fr; gap: 22px; padding-top: 20px; }
     .split { grid-template-columns: 1fr; gap: 28px; }
+    .lane { padding: 14px 14px 34px 18px; }
+    .lane .a { font-size: 12px; }
+    .stats { grid-template-columns: repeat(2, auto); }
+    .stats div:nth-of-type(3), .stats div:nth-of-type(4) { grid-row: 3; }
+    .stats span:nth-of-type(3), .stats span:nth-of-type(4) { grid-row: 4; }
+    .mem .row { grid-template-columns: 1fr; gap: 8px; }
+    .rp-head, .trunkline, .rp-foot { padding-left: 16px; padding-right: 16px; }
+    .overrun { margin-right: -16px; padding-right: 16px; }
     .issues a { grid-template-columns: 40px 1fr; }
     .issues .tag { grid-column: 2; }
   }
-  @media (prefers-reduced-motion: no-preference) {
-    .wires path { stroke-dasharray: var(--len); stroke-dashoffset: var(--len); animation: grow 900ms cubic-bezier(.3,.7,.2,1) forwards; animation-delay: calc(var(--i) * 70ms + 150ms); }
-    @keyframes grow { to { stroke-dashoffset: 0; } }
-  }
+  @media (max-width: 560px) { .lanes { grid-template-columns: 1fr; } .lane { border-right: 0 !important; } }
 </style>
 </head>
 <body>
@@ -136,6 +186,7 @@
   <header class="top">
     <a class="wordmark" href="./">kvbranch</a>
     <nav aria-label="Page">
+      <a href="#how">How it works</a>
       <a href="#memory">Memory</a>
       <a href="#use">Use it</a>
       <a href="#help">Help build it</a>
@@ -145,62 +196,94 @@
 
   <main>
     <div class="hero">
-      <h1>Branch your local LLM's memory.</h1>
-      <p class="lede">kvbranch lets many agents explore from one long context on a MacBook. The context is stored once; each branch keeps only what it adds, and can fork again or roll back.</p>
-      <div class="actions">
-        <a class="btn primary" href="https://github.com/Akshaysanthosh/kvbranch">Star on GitHub</a>
-        <button class="btn" id="copy" type="button" aria-label="Copy the install command"><code>pip install kvbranch</code></button>
-      </div>
-    </div>
-
-    <div class="map" id="map">
-      <svg class="wires" id="wires" aria-hidden="true"></svg>
-      <div class="trunk" id="trunk">
-        <strong>32,768 tokens</strong>
-        <span>of the mlx-lm source code, read once by Qwen3-8B</span>
-        <span class="size">Stored once: 4.5 GB</span>
-      </div>
-      <ol class="branches" id="branches" aria-label="Eight branches of the shared context">
-__BRANCHES__
-      </ol>
-    </div>
-    <p class="caption">A real run on a 24 GB MacBook Pro (M4 Pro). Each question is its own branch of the same 32K-token context, and all eight decode together. Open one to read its answer; answers stop at 96 tokens.</p>
-
-    <section id="memory" class="split">
+      <h1>Eight agents, one 32K context, 10.3&nbsp;GB.</h1>
       <div>
-        <h2>Eight branches, one copy of the context.</h2>
-        <p>Copying a 32K-token context for every branch needs about 40 GB, more than the laptop has. kvbranch shares it, so all eight branches together peak at 10.3 GB, model weights included.</p>
-        <p>Forking and snapshotting copy nothing and take a few milliseconds. Rolling back is instant, and rolling all eight back then regenerating reproduces every answer token for token.</p>
+        <p class="lede">Copying a long context for every agent needs about 40 GB, more than a 24 GB MacBook has. kvbranch stores the context once; each branch keeps only what it adds, and can fork again or roll back.</p>
+        <div class="actions">
+          <a class="btn primary" href="https://github.com/Akshaysanthosh/kvbranch">Star on GitHub</a>
+          <button class="btn" id="copy" type="button" aria-label="Copy the install command"><code>pip install kvbranch</code></button>
+        </div>
       </div>
-      <div class="gauge" role="img" aria-label="Peak memory on a 24 GB Mac. At 32K context, copying per branch needs about 40 GB, which does not fit; kvbranch uses 10.3 GB. At 8K context, 15.1 GB copied versus 6.4 GB with kvbranch.">
-        <div class="row">
-          <div class="label"><span>32K context, copied per branch</span><b>~40 GB</b></div>
-          <div class="track"><div class="ram"></div><div class="bar copy" style="width:calc(100% - 5px)"></div></div>
+    </div>
+
+    <div class="replay dark" id="replay">
+      <div class="rp-head">
+        <div class="rp-title">Eight code reviews of one 32K-token codebase, at once
+          <span>A recorded run on a 24 GB MacBook Pro (M4 Pro) with Qwen3-8B 4-bit, replayed token by token</span></div>
+        <div class="rp-controls">
+          <button class="chip" id="play" type="button">Play</button>
+          <button class="chip" id="speed" type="button" aria-pressed="false">4× speed</button>
         </div>
-        <div class="row">
-          <div class="label"><span>32K context, kvbranch</span><b>10.3 GB</b></div>
-          <div class="track"><div class="ram"></div><div class="bar kv" style="width:calc(60% * 10.3 / 24 - 5px)"></div></div>
+      </div>
+      <div class="trunkline" id="trunkline">
+        <span><b>32,768 tokens</b> of mlx-lm source, read once in <span class="num" id="prefill"></span> s</span>
+        <div class="trunkbar" aria-hidden="true"><i></i></div>
+        <span>fork(8) in <b class="num" id="forkms"></b> ms, nothing copied</span>
+      </div>
+      <div class="lanes" id="lanes" aria-hidden="true"></div>
+      <div class="rp-foot">
+        <div class="mem" role="img" aria-label="Peak memory on the 24 GB Mac: 10.3 GB with kvbranch; about 40 GB if the context were copied for each branch, which does not fit.">
+          <div class="row"><span><b>kvbranch</b> <span class="num" id="memnow">0.0</span> GB</span>
+            <div class="meter"><div class="box"></div><div class="seg w" id="sw"></div><div class="seg s" id="ss"></div><div class="seg t" id="st"></div><div class="seg r" id="sr"></div></div></div>
+          <div class="row"><span><b>Copied per branch</b> ~40 GB</span>
+            <div class="overrun"><div class="meter"><div class="box"></div><div class="seg copy" id="scopy"></div></div></div></div>
+          <div class="legend"><span><i style="background:#5f6f88"></i>Model weights</span><span><i style="background:var(--cobalt)"></i>Shared context, stored once</span><span><i style="background:var(--cobalt-light)"></i>Each branch's own tokens</span><span><i style="background:#3a4b66"></i>Working memory</span></div>
         </div>
-        <div class="row">
-          <div class="label"><span>8K context, copied per branch</span><b>15.1 GB</b></div>
-          <div class="track"><div class="ram"></div><div class="bar copy" style="width:calc(60% * 15.1 / 24 - 5px)"></div></div>
+        <div class="stats" aria-hidden="true">
+          <div class="num" id="kt">0</div><div class="num" id="kr">0</div><div class="num" id="ka">8</div><div class="num" id="kel">0.0</div>
+          <span>tokens</span><span>tok/s, all branches</span><span>branches running</span><span>seconds</span>
         </div>
-        <div class="row">
-          <div class="label"><span>8K context, kvbranch</span><b>6.4 GB</b></div>
-          <div class="track"><div class="ram"></div><div class="bar kv" style="width:calc(60% * 6.4 / 24 - 5px)"></div></div>
+      </div>
+    </div>
+    <p class="rp-note">The text is exactly what the model wrote in that run, capped at 96 tokens, played back at the run's average speed of <span class="num" id="avg"></span> tok/s across all branches. Branches that finish early leave the batch. Rolling all eight back and regenerating reproduced every answer token for token.</p>
+    <ol class="sr" aria-label="The eight questions and the model's answers">
+__BRANCHES__
+    </ol>
+
+    <section id="how">
+      <h2>How it works, one call at a time.</h2>
+      <p>Each branch is a path through shared, read-only segments plus a small private tail. Forking copies a list of pointers; snapshotting freezes a tail into a new shared segment; rolling back drops a tail. Step through it:</p>
+      <div class="how">
+<pre aria-hidden="true"><span class="l" data-k="0">root.feed(repo_tokens)       <span class="c"># 32K tokens</span></span><span class="l" data-k="1">a, b, c = root.fork(3)       <span class="c"># nothing copied</span></span><span class="l" data-k="2">for x, q in zip((a, b, c), qs):
+    x.feed(q)                <span class="c"># private tails</span></span><span class="l" data-k="3">snap = b.snapshot()          <span class="c"># freeze b's tail</span></span><span class="l" data-k="4">s.generate([a, b, c], 64)    <span class="c"># one batch</span></span><span class="l" data-k="5">b.rollback(snap)             <span class="c"># undo b's answer</span></span><span class="l" data-k="6">b1, b2 = b.fork(2)           <span class="c"># fork again</span></span></pre>
+        <div class="stage">
+          <div class="steps" role="group" aria-label="Steps" id="steps"></div>
+          <svg class="diagram" id="diagram" viewBox="0 0 560 230" aria-hidden="true"></svg>
+          <p class="explain" id="explain" aria-live="polite"></p>
+          <div class="counter"><div class="us"><b class="num" id="cs">0</b>tokens stored by kvbranch</div><div><b class="num" id="cc">0</b>tokens if each branch were a copy</div></div>
         </div>
-        <p class="ram-note">The dashed box is the Mac's 24 GB of memory. The 40 GB bar is estimated from KV size, because it can't run.</p>
+      </div>
+      <p class="caption" style="margin-top:14px">At every decoding step, attention reads each shared segment once for all the branches that use it and merges the partial results exactly with log-sum-exp, so the output matches a plain per-branch cache token for token.</p>
+    </section>
+
+    <section id="memory">
+      <h2>How much memory would your agents need?</h2>
+      <div class="calc">
+        <div>
+          <div class="ctl"><label for="ctx"><span>Shared context</span><b class="num" id="ctxv"></b></label><input id="ctx" type="range" min="10" max="15" step="1" value="15"></div>
+          <div class="ctl"><label for="nb"><span>Branches</span><b class="num" id="nbv"></b></label><input id="nb" type="range" min="1" max="32" step="1" value="8"></div>
+          <div class="ctl"><div class="lab" id="maclbl">Your Mac's memory</div><div class="macs" role="group" aria-labelledby="maclbl" id="macs"></div></div>
+          <p class="caption">Qwen3-8B 4-bit: 4.3 GB of weights and 144 KB of float16 cache per token, with each branch adding 256 tokens of its own. Estimated from cache sizes; the 8K and 32K cases with 8 branches were measured (6.4 and 10.3 GB).</p>
+        </div>
+        <div class="bars">
+          <div class="row"><div class="label"><span>kvbranch</span><b class="num" id="kvv"></b></div>
+            <div class="track"><div class="ram" id="ram1"></div><div class="bar kv" id="kvb"></div></div></div>
+          <div class="row"><div class="label"><span>Context copied per branch</span><b class="num" id="cpv"></b></div>
+            <div class="track"><div class="ram" id="ram2"></div><div class="bar copy" id="cpb"></div></div></div>
+          <p class="caption">The dashed box is your Mac's memory.</p>
+          <p class="verdict" id="verdict" aria-live="polite"></p>
+        </div>
       </div>
     </section>
 
     <section id="use" class="split">
       <div>
         <h2>A small API on top of mlx&#8209;lm.</h2>
-        <p>Load any standard mlx-lm model, feed the long context once, then fork. Branches can sit at different lengths and still decode in one batch; every step reads the shared context once for all of them.</p>
-        <p>Under the hood: immutable shared segments plus a private tail per branch, and attention computed once per segment and merged exactly with log-sum-exp. About 400 lines of Python, no changes to model code.</p>
-        <p><a href="https://github.com/Akshaysanthosh/kvbranch#how-it-works">How it works</a> and <a href="https://github.com/Akshaysanthosh/kvbranch/blob/main/experiments/SPIKE_RESULTS.md">the measurements</a> are in the repo.</p>
+        <p>Load a supported mlx-lm model, feed the long context once, then fork. Branches can sit at different lengths and still decode in one batch.</p>
+        <p>Also included: an OpenAI-compatible server that serves <code>n</code> by forking and caches prompts across requests, <code>score()</code> and <code>beam_search()</code>, snapshots saved to disk, an 8-bit or 4-bit shared context, and hybrid models such as Qwen3.5, Nemotron-H and LFM2.</p>
+        <p><a href="https://github.com/Akshaysanthosh/kvbranch#how-it-works">Design notes</a> and <a href="https://github.com/Akshaysanthosh/kvbranch/blob/main/experiments/SPIKE_RESULTS.md">every measurement</a> are in the repo.</p>
       </div>
-<pre><code><span class="k">from</span> mlx_lm <span class="k">import</span> load
+<pre class="code"><code><span class="k">from</span> mlx_lm <span class="k">import</span> load
 <span class="k">from</span> kvbranch <span class="k">import</span> Session
 
 model, tok = load(<span class="k">"mlx-community/Qwen3-8B-4bit"</span>)
@@ -233,7 +316,7 @@ plans[3].rollback(snaps[3])        <span class="c"># undo</span></code></pre>
           <tr><th scope="row">1 branch, stock mlx-lm</th><td>about 40 tok/s</td><td>12–25 tok/s</td></tr>
         </tbody>
       </table>
-      <p class="caption" style="margin-top:14px">Speed on this laptop varies between runs, so comparisons come from alternating runs. Version 0.2 attends the shared context in compiled 2K-key slices: 38 → 57 tok/s at 32K. The 8-bit context is close to float16, not identical.</p>
+      <p class="caption" style="margin-top:14px">Speed on this laptop varies between runs, so comparisons come from alternating runs. The replay above is a code-review demo whose branches stop at different times, so it averages lower than the steady 8-branch rate. The 8-bit context is close to float16, not identical.</p>
     </section>
 
     <section id="help">
@@ -250,47 +333,165 @@ plans[3].rollback(snaps[3])        <span class="c"># undo</span></code></pre>
 
   <footer>
     <span>kvbranch is MIT licensed.</span>
+    <a href="https://pypi.org/project/kvbranch/">PyPI</a>
     <a href="https://github.com/Akshaysanthosh/kvbranch">Source on GitHub</a>
     <a href="https://github.com/Akshaysanthosh/kvbranch/blob/main/CONTRIBUTING.md">Contributing</a>
     <span>Built on <a href="https://github.com/ml-explore/mlx">MLX</a> and <a href="https://github.com/ml-explore/mlx-lm">mlx-lm</a>.</span>
   </footer>
 </div>
 
+<script id="data" type="application/json">__DATA__</script>
 <script>
-  // Copy the install command.
-  const copy = document.getElementById("copy");
-  copy.addEventListener("click", async () => {
-    const code = copy.querySelector("code");
-    const text = code.textContent;
-    try { await navigator.clipboard.writeText(text); code.textContent = "Copied install command"; }
-    catch { code.textContent = "Select and copy: " + text; return; }
-    setTimeout(() => { code.textContent = text; }, 1800);
-  });
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // Draw a wire from the trunk to each branch; highlight the open one.
-  const map = document.getElementById("map"), svg = document.getElementById("wires"),
-        trunk = document.getElementById("trunk"), items = [...document.querySelectorAll("#branches details")];
-  function draw(animate) {
-    if (getComputedStyle(svg).display === "none") return;
-    const m = map.getBoundingClientRect(), t = trunk.getBoundingClientRect();
-    const x0 = t.right - m.left, cy = t.top - m.top + t.height / 2;
-    svg.innerHTML = "";
-    items.forEach((d, i) => {
-      const s = d.querySelector("summary").getBoundingClientRect();
-      const x1 = s.left - m.left - 10, y1 = s.top - m.top + s.height / 2;
-      const y0 = cy + (i - (items.length - 1) / 2) * 6;  // fan out from the trunk's edge
-      const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      const k = (x1 - x0) * 0.5;
-      p.setAttribute("d", `M${x0},${y0} C${x0 + k},${y0} ${x1 - k},${y1} ${x1},${y1}`);
-      if (d.open) p.classList.add("on");
-      svg.appendChild(p);
-      if (animate) { p.style.setProperty("--len", p.getTotalLength()); p.style.setProperty("--i", i); }
-      else { p.style.animation = "none"; }
-    });
+$("copy").addEventListener("click", async () => {
+  const code = $("copy").querySelector("code"), text = "pip install kvbranch";
+  try { await navigator.clipboard.writeText(text); code.textContent = "Copied install command"; }
+  catch { code.textContent = "Select and copy: " + text; return; }
+  setTimeout(() => { code.textContent = text; }, 1800);
+});
+
+/* Replay of the recorded run */
+(() => {
+  const B = D.branches, steps = Math.max(...B.map(b => b.tokens.length));
+  const total = B.reduce((n, b) => n + b.tokens.length, 0);
+  const stepMs = total / D.decode_tok_s_total * 1000 / steps;
+  $("prefill").textContent = Math.round(D.prefill_s);
+  $("forkms").textContent = D.fork_ms.toFixed(1);
+  $("avg").textContent = D.decode_tok_s_total.toFixed(1);
+  const pct = gb => gb / 24 * 60;   // the 24 GB box is 60% of the meter
+  const lanes = B.map(b => {
+    const el = document.createElement("div"); el.className = "lane";
+    el.innerHTML = '<div class="stem"></div><span class="tag num"></span><p class="q"></p><p class="a"></p>';
+    el.querySelector(".q").textContent = b.q; $("lanes").appendChild(el);
+    return { el, a: el.querySelector(".a"), tag: el.querySelector(".tag"), b };
+  });
+  const tailMax = D.kv_tails_gb, rest = D.peak_gb - D.weights_gb - D.kv_shared_gb - tailMax;
+  $("scopy").style.width = pct(D.weights_gb + D.kv_if_copied_gb) + "%";
+  function setMem(f) {
+    const w = D.weights_gb, s = D.kv_shared_gb, t = tailMax * (0.3 + 0.7 * f), r = rest * (0.5 + 0.5 * f);
+    const put = (id, a, b) => { $(id).style.left = pct(a) + "%"; $(id).style.width = pct(b) + "%"; };
+    put("sw", 0, w); put("ss", w, s); put("st", w + s, t); put("sr", w + s + t, r);
+    $("memnow").textContent = (w + s + t + r).toFixed(1);
   }
-  items.forEach(d => d.addEventListener("toggle", () => draw(false)));
-  window.addEventListener("resize", () => draw(false));
-  document.fonts.ready.then(() => draw(true));
+  let k = 0, playing = false, fast = false, timer = null;
+  function render() {
+    let made = 0, active = 0;
+    lanes.forEach(l => {
+      const len = l.b.tokens.length, n = Math.min(k, len), done = k > 0 && n >= len; made += n; if (n < len) active++;
+      l.a.textContent = l.b.tokens.slice(0, n).join("").replace(/^\s+/, "");
+      if (k > 0 && !done) { const c = document.createElement("span"); c.className = "cur"; l.a.append(c); }
+      l.el.classList.toggle("done", done);
+      l.tag.textContent = done ? `done, ${len} tokens` : n ? `${n} tokens` : "";
+    });
+    const sec = k * stepMs / 1000;
+    $("kt").textContent = made; $("ka").textContent = active; $("kel").textContent = sec.toFixed(1);
+    $("kr").textContent = sec ? (made / sec).toFixed(1) : "0";
+    setMem(k / steps);
+  }
+  function tick() {
+    if (k >= steps) return stop();
+    k++; render(); timer = setTimeout(tick, fast ? stepMs / 4 : stepMs);
+  }
+  function play() {
+    if (k >= steps) { k = 0; render(); }
+    if (k === 0) { const t = $("trunkline"); t.classList.remove("forked"); void t.offsetWidth; t.classList.add("forked"); }
+    playing = true; $("play").textContent = "Pause"; clearTimeout(timer); timer = setTimeout(tick, k === 0 ? 800 : 0);
+  }
+  function stop() { playing = false; clearTimeout(timer); $("play").textContent = k >= steps ? "Replay" : "Play"; }
+  $("play").addEventListener("click", () => playing ? stop() : play());
+  $("speed").addEventListener("click", () => { fast = !fast; $("speed").setAttribute("aria-pressed", fast); });
+  if (reduce) { k = steps; render(); stop(); }
+  else {
+    render();
+    new IntersectionObserver((es, o) => { if (es[0].isIntersecting) { play(); o.disconnect(); } }, { threshold: 0.3 }).observe($("replay"));
+  }
+})();
+
+/* How it works: step-through diagram */
+(() => {
+  const NS = "http://www.w3.org/2000/svg", CTX = 32768;
+  const A = ["A", CTX], Bs = ["B", 24];
+  const S = [
+    { label: "feed", text: "The root reads the 32,768-token codebase once. Its cache becomes one shared, read-only segment, A.",
+      segs: [A], br: [["root", ["A"], 0]] },
+    { label: "fork(3)", text: "Three branches point at segment A. Nothing is copied: a fork copies a short list of references and takes a few milliseconds.",
+      segs: [A], br: [["a", ["A"], 0], ["b", ["A"], 0], ["c", ["A"], 0]] },
+    { label: "feed questions", text: "Each branch writes its question into its own private tail. Only those few tokens take new memory.",
+      segs: [A], br: [["a", ["A"], 20], ["b", ["A"], 24], ["c", ["A"], 18]] },
+    { label: "snapshot", text: "b's tail is frozen into segment B, which is read-only too. b now reads A then B, and starts a new, empty tail.",
+      segs: [A, Bs], br: [["a", ["A"], 20], ["b", ["A", "B"], 0], ["c", ["A"], 18]] },
+    { label: "generate", text: "All three decode in one batch. Each step reads segment A once for every branch and merges it with each branch's own tokens exactly.",
+      segs: [A, Bs], br: [["a", ["A"], 84], ["b", ["A", "B"], 64], ["c", ["A"], 82]] },
+    { label: "rollback", text: "Rolling b back to the snapshot drops its tail. It's instant, and the other branches don't notice.",
+      segs: [A, Bs], br: [["a", ["A"], 84], ["b", ["A", "B"], 0], ["c", ["A"], 82]] },
+    { label: "fork again", text: "b forks into b1 and b2, which share both A and B. Branches can nest as deep as you like.",
+      segs: [A, Bs], br: [["a", ["A"], 84], ["b1", ["A", "B"], 0], ["b2", ["A", "B"], 0], ["c", ["A"], 82]] },
+  ];
+  const svg = $("diagram"), X0 = 44, AW = 290, BW = 40, TX = X0 + AW + BW + 16, RH = 44, Y0 = 30;
+  const mk = (tag, at) => { const e = document.createElementNS(NS, tag); for (const a in at) e.setAttribute(a, at[a]); svg.appendChild(e); return e; };
+  const txt = (x, y, s, cls) => { const t = mk("text", { x, y }); if (cls) t.setAttribute("class", cls); t.textContent = s; return t; };
+  let prev = null;
+  function draw(i) {
+    const st = S[i]; svg.innerHTML = "";
+    svg.setAttribute("viewBox", `0 0 560 ${Math.max(Y0 + st.br.length * RH + 8, 200)}`);
+    txt(X0, 16, "shared, read-only, stored once", "lbl"); txt(TX, 16, "private tails", "lbl");
+    st.segs.forEach(([id]) => {
+      const rows = st.br.map((b, r) => b[1].includes(id) ? r : -1).filter(r => r >= 0);
+      if (!rows.length) return;
+      const x = id === "A" ? X0 : X0 + AW + 4, w = id === "A" ? AW : BW - 4;
+      const y = Y0 + rows[0] * RH, h = (rows[rows.length - 1] - rows[0]) * RH + 32;
+      mk("rect", { x, y, width: w, height: h, rx: 6, fill: id === "A" ? "#2949c6" : "#5a72e0" });
+      txt(x + 12, y + 21, id === "A" ? "A: 32,768 tokens" : "B", "segtext");
+    });
+    st.br.forEach(([name, path, tail], r) => {
+      const y = Y0 + r * RH;
+      txt(0, y + 21, name);
+      if (!path.includes("B")) mk("line", { x1: X0 + AW + 6, y1: y + 16, x2: TX - 6, y2: y + 16, stroke: "#c9d1db", "stroke-width": 1.5, "stroke-dasharray": "3 4" });
+      const tw = Math.max(3, Math.min(140, tail * 1.6));
+      const old = prev && prev.br.find(b => b[0] === name);
+      const rect = mk("rect", { x: TX, y: y + 4, width: tw, height: 24, rx: 4, fill: tail ? "#9db0ff" : "#c9d1db" });
+      if (!reduce && (!old || old[2] !== tail)) rect.setAttribute("class", "grow");
+      txt(TX + tw + 8, y + 21, tail ? `${tail} tokens` : "empty", "lbl");
+    });
+    const segLen = id => st.segs.find(s => s[0] === id)[1];
+    const stored = st.segs.reduce((a, s) => a + s[1], 0) + st.br.reduce((a, b) => a + b[2], 0);
+    const copied = st.br.reduce((a, b) => a + b[1].reduce((x, id) => x + segLen(id), 0) + b[2], 0);
+    $("cs").textContent = stored.toLocaleString("en-US"); $("cc").textContent = copied.toLocaleString("en-US");
+    $("explain").textContent = st.text;
+    document.querySelectorAll(".how pre .l").forEach(l => l.classList.toggle("on", +l.dataset.k === i));
+    [...$("steps").children].forEach((b, j) => j === i ? b.setAttribute("aria-current", "step") : b.removeAttribute("aria-current"));
+    prev = st;
+  }
+  S.forEach((s, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "step"; b.textContent = `${i + 1}. ${s.label}`; b.addEventListener("click", () => draw(i)); $("steps").appendChild(b); });
+  draw(0);
+})();
+
+/* Memory calculator */
+(() => {
+  const W = 4.29, KV = 36 * 8 * 128 * 2 * 2 / 2 ** 30, TAIL = 256, RT = 1.2;  // GB; float16 K and V per token
+  const MACS = [16, 24, 36, 48, 64, 128]; let mac = 24;
+  MACS.forEach(m => { const b = document.createElement("button"); b.type = "button"; b.className = "step"; b.textContent = m + " GB";
+    b.addEventListener("click", () => { mac = m; upd(); }); $("macs").appendChild(b); });
+  const fmt = g => g >= 100 ? Math.round(g) + " GB" : g.toFixed(1) + " GB";
+  function upd() {
+    const ctx = 2 ** +$("ctx").value, n = +$("nb").value;
+    const kvb = W + RT + KV * (ctx + n * TAIL), cp = W + RT + n * KV * (ctx + TAIL);
+    $("ctxv").textContent = (ctx / 1024) + "K tokens"; $("nbv").textContent = n;
+    $("kvv").textContent = fmt(kvb); $("cpv").textContent = fmt(cp);
+    const scale = mac * 1.6, w = g => Math.min(104, g / scale * 100);   // the Mac's memory takes 62.5% of the track; bigger bars run off
+    $("ram1").style.width = $("ram2").style.width = w(mac) + "%";
+    $("kvb").style.width = `calc(${w(kvb)}% - 10px)`; $("cpb").style.width = `calc(${w(cp)}% - 10px)`;
+    const ok = g => g <= mac * 0.75;   // leave room for macOS and other apps
+    $("verdict").innerHTML = ok(cp) ? `Both fit in ${mac} GB, and kvbranch uses <b>${(cp / kvb).toFixed(1)}× less</b> memory.`
+      : ok(kvb) ? `<b>Only kvbranch fits</b> in a ${mac} GB Mac. Copying would need ${fmt(cp)}, ${(cp / kvb).toFixed(1)}× as much.`
+      : `Neither fits comfortably in ${mac} GB. Try a shorter context or a bigger Mac.`;
+    [...$("macs").children].forEach((b, j) => b.setAttribute("aria-pressed", MACS[j] === mac));
+  }
+  $("ctx").addEventListener("input", upd); $("nb").addEventListener("input", upd); upd();
+})();
 </script>
 </body>
 </html>
