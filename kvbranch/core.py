@@ -429,10 +429,33 @@ def greedy(logits: mx.array) -> mx.array:
     return mx.argmax(logits, axis=-1)
 
 
-def make_sampler(temperature: float = 0.0) -> Callable[[mx.array], mx.array]:
+def make_sampler(
+    temperature: float = 0.0,
+    top_p: float = 1.0,
+) -> Callable[[mx.array], mx.array]:
+    """Create a batched sampler with optional nucleus (top-p) sampling."""
+    if not 0.0 < top_p <= 1.0:
+        raise ValueError("top_p must be in the range (0, 1]")
+
     if temperature <= 0:
         return greedy
-    return lambda logits: mx.random.categorical(logits * (1.0 / temperature))
+
+    if top_p == 1.0:
+        return lambda logits: mx.random.categorical(
+            logits * (1.0 / temperature)
+        )
+
+    from mlx_lm.sample_utils import make_sampler as mlx_make_sampler
+
+    sampler = mlx_make_sampler(temp=temperature, top_p=top_p)
+
+    def sample(logits: mx.array) -> mx.array:
+        logprobs = logits - mx.logsumexp(
+            logits, axis=-1, keepdims=True
+        )
+        return sampler(logprobs)
+
+    return sample
 
 
 def _make_sdpa(orig):
