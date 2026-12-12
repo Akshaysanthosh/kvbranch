@@ -1,0 +1,176 @@
+"""API tests on a small random-weight float32 Qwen3 (no download).
+Each forked / rolled-back / batched result must equal a plain mlx-lm run on the same tokens.
+Run: .venv/bin/python -m tests.test_api
+"""
+
+import mlx.core as mx
+from mlx.utils import tree_map
+from mlx_lm.models.cache import make_prompt_cache
+from mlx_lm.models.qwen3 import Model, ModelArgs
+
+from kvbranch import Session
+
+ARGS = ModelArgs(model_type="qwen3", hidden_size=256, num_hidden_layers=3, intermediate_size=512,
+                 num_attention_heads=8, num_key_value_heads=2, head_dim=32, rms_norm_eps=1e-6,
+                 vocab_size=512, max_position_embeddings=4096, rope_theta=10000.0,
+                 tie_word_embeddings=False)
+
+
+def make_model():
+    mx.random.seed(0)
+    m = Model(ARGS)
+    m.update(tree_map(lambda p: p.astype(mx.float32), m.parameters()))
+    mx.eval(m.parameters())
+    return m
+
+
+MODEL = make_model()
+
+
+def toks(seed, n):
+    mx.random.seed(seed)
+    return mx.random.randint(0, ARGS.vocab_size, (n,)).tolist()
+
+
+def reference(tokens, n_new):
+    """Plain mlx-lm: prefill everything, then greedy decode n_new tokens.
+    Returns (tokens, logits after the prompt, logits after the last generated token)."""
+    cache = make_prompt_cache(MODEL)
+    logits = MODEL(mx.array(tokens)[None], cache=cache)[0, -1]
+    first = logits
+    out = []
+    for _ in range(n_new):
+        t = int(mx.argmax(logits).item())
+        out.append(t)
+        logits = MODEL(mx.array([[t]]), cache=cache)[0, -1]
+    return out, first, logits
+
+
+def check(session_out, branch, tokens, n_new):
+    ref, _, last = reference(tokens, n_new)
+    assert session_out == ref, (session_out, ref)
+    assert close(branch.logits, last), "logits differ from plain mlx-lm"
+
+
+def close(a, b, tol=2e-4):
+    return mx.max(mx.abs(a.astype(mx.float32) - b.astype(mx.float32))).item() < tol
+
+
+def test_single_branch():
+    s = Session(MODEL)
+    ctx = toks(1, 300)
+    b = s.new_branch()
+    b.feed(ctx)
+    _, ref_logits, _ = reference(ctx, 12)
+    assert close(b.logits, ref_logits)
+    check(s.generate([b], 12)[0], b, ctx, 12)
+
+
+def test_fork_batched_uneven():
+    s = Session(MODEL)
+    ctx = toks(2, 500)
+    root = s.new_branch()
+    root.feed(ctx)
+    kids = root.fork(3)
+    suffixes = [toks(10, 3), toks(11, 7), toks(12, 1)]  # different lengths -> different positions
+    for k, sfx in zip(kids, suffixes):
+        k.feed(sfx)
+    outs = s.generate(kids, 10)
+    for k, sfx, out in zip(kids, suffixes, outs):
+        check(out, k, ctx + sfx, 10)
+
+
+def test_nested_fork():
+    s = Session(MODEL)
+    ctx = toks(3, 400)
+    root = s.new_branch()
+    root.feed(ctx)
+    a, b = root.fork(2)
+    a.feed(toks(20, 5))
+    a_gen = s.generate([a], 6)[0]
+    a1, a2 = a.fork(2)
+    a1.feed(toks(21, 4))
+    a2.feed(toks(22, 2))
+    b.feed(toks(23, 3))
+    outs = s.generate([a1, a2, b], 8)  # three different segment paths in one batch
+    base_a = ctx + toks(20, 5) + a_gen
+    check(outs[0], a1, base_a + toks(21, 4), 8)
+    check(outs[1], a2, base_a + toks(22, 2), 8)
+    check(outs[2], b, ctx + toks(23, 3), 8)
+
+
+def test_snapshot_rollback():
+    s = Session(MODEL)
+    ctx = toks(4, 350)
+    b = s.new_branch()
+    b.feed(ctx)
+    snap = b.snapshot()
+    first = s.generate([b], 9)[0]
+    b.feed(toks(30, 4))
+    s.generate([b], 5)
+    b.rollback(snap)
+    assert b.position == len(ctx)
+    again = s.generate([b], 9)[0]
+    assert again == first
+    check(again, b, ctx, 9)
+
+
+def test_rollback_to_other_branch_snapshot():
+    s = Session(MODEL)
+    ctx = toks(5, 200)
+    a = s.new_branch()
+    a.feed(ctx)
+    other = a.fork(1)[0]
+    other.feed(toks(40, 6))
+    snap = other.snapshot()
+    a.rollback(snap)  # "checkout" another branch's state
+    check(s.generate([a], 6)[0], a, ctx + toks(40, 6), 6)
+
+
+def test_memory_shared_once():
+    s = Session(MODEL)
+    root = s.new_branch()
+    root.feed(toks(6, 1000))
+    kids = root.fork(8)
+    for i, k in enumerate(kids):
+        k.feed(toks(50 + i, 2))
+    m = s.memory(kids)
+    assert m["segments"] == 1
+    assert m["naive_copy_bytes"] > 6 * m["shared_bytes"]
+
+
+def test_free_and_errors():
+    s = Session(MODEL)
+    b = s.new_branch()
+    b.feed(toks(7, 10))
+    b.free()
+    try:
+        b.fork(1)
+        raise AssertionError("expected RuntimeError")
+    except RuntimeError:
+        pass
+    try:
+        s.generate([s.new_branch()], 1)
+        raise AssertionError("expected ValueError")
+    except ValueError:
+        pass
+
+
+def test_unsupported_model():
+    class Fake:
+        class args:
+            model_type = "qwen3_next"
+        layers = []
+    try:
+        Session(Fake())
+        raise AssertionError("expected NotImplementedError")
+    except NotImplementedError:
+        pass
+
+
+if __name__ == "__main__":
+    tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
+    for t in tests:
+        t()
+        print("PASS", t.__name__)
+    print(f"{len(tests)} passed")
