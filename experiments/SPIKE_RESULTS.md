@@ -84,9 +84,9 @@ Expect days of tuning for (1). The headroom is about 3.5 ms → under 1.5 ms per
 
 ## Reproduce
 ```bash
-python3 -m venv .venv && .venv/bin/pip install mlx mlx-lm
-./fetch_model.sh mlx-community/Qwen3-8B-4bit
-.venv/bin/python test_cascade.py
-.venv/bin/python spike.py --model models/Qwen3-8B-4bit --ctx 8192 --branches 8
-.venv/bin/python spike.py --model models/Qwen3-8B-4bit --ctx 32768 --branches 8
+python3 -m venv .venv && .venv/bin/pip install -e .
+./scripts/fetch_model.sh mlx-community/Qwen3-8B-4bit
+.venv/bin/python experiments/test_cascade.py
+.venv/bin/python experiments/spike.py --model models/Qwen3-8B-4bit --ctx 8192 --branches 8
+.venv/bin/python experiments/spike.py --model models/Qwen3-8B-4bit --ctx 32768 --branches 8
 ```

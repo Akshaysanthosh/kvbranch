@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 298" width="720" height="298" role="img"
+ aria-label="Peak memory for 8 branches of Qwen3-8B: at 8K context, 15.1 GB copied vs 6.4 GB with kvbranch; at 32K, about 40 GB copied (estimated, does not fit in 24 GB) vs 10.3 GB with kvbranch.">
+<style>
+  .bg{fill:#ffffff} .t1{fill:#191919} .t2{fill:#666666} .grid{stroke:#e6e6e6}
+  .copy{fill:#b3b3b3} .kv{fill:#257de0} .ram{stroke:#191919} .est{stroke:#b3b3b3}
+  @media (prefers-color-scheme: dark) {
+    .bg{fill:#191919} .t1{fill:#efefef} .t2{fill:#9c9c9c} .grid{stroke:#333333}
+    .copy{fill:#5c5c5c} .kv{fill:#338ced} .ram{stroke:#efefef} .est{stroke:#5c5c5c}
+  }
+  text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+</style>
+<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+  <line x1="0" y1="0" x2="0" y2="6" class="est" stroke-width="2"/></pattern></defs>
+<rect class="bg" width="720" height="298" rx="8"/>
+<text class="t1" x="20" y="32" font-size="17" font-weight="600">Peak memory, 8 branches of Qwen3-8B (4-bit) on a 24 GB MacBook</text>
+<text class="t2" x="20" y="54" font-size="13">Shared context stored once (kvbranch) vs. one copy per branch. Includes 4.3 GB of weights.</text>
+<line class="grid" x1="130.0" y1="78" x2="130.0" y2="244" stroke-width="1"/>
+<text class="t2" x="130.0" y="262" font-size="12" text-anchor="middle">0 GB</text>
+<line class="grid" x1="254.4" y1="78" x2="254.4" y2="244" stroke-width="1"/>
+<text class="t2" x="254.4" y="262" font-size="12" text-anchor="middle">10 GB</text>
+<line class="grid" x1="378.9" y1="78" x2="378.9" y2="244" stroke-width="1"/>
+<text class="t2" x="378.9" y="262" font-size="12" text-anchor="middle">20 GB</text>
+<line class="grid" x1="503.3" y1="78" x2="503.3" y2="244" stroke-width="1"/>
+<text class="t2" x="503.3" y="262" font-size="12" text-anchor="middle">30 GB</text>
+<line class="grid" x1="627.8" y1="78" x2="627.8" y2="244" stroke-width="1"/>
+<text class="t2" x="627.8" y="262" font-size="12" text-anchor="middle">40 GB</text>
+<text class="t1" x="20" y="116" font-size="14" font-weight="600">8K context</text>
+<rect class="copy"  x="130" y="86" width="187.9" height="24" rx="4"/>
+<text class="t2" x="325.9" y="103" font-size="13">15.1 GB copied</text>
+<rect class="kv"  x="130" y="114" width="79.6" height="24" rx="4"/>
+<text class="t1" x="217.6" y="131" font-size="13" font-weight="600">6.4 GB with kvbranch</text>
+<text class="t1" x="20" y="204" font-size="14" font-weight="600">32K context</text>
+<rect  fill="url(#hatch)" x="130" y="174" width="501.5" height="24" rx="4"/>
+<rect class="est" fill="none" stroke-width="1.5" x="130" y="174" width="501.5" height="24" rx="4"/>
+<text class="t2" x="130" y="167" font-size="13">~40 GB copied (estimated: doesn't fit in RAM)</text>
+<rect class="kv"  x="130" y="202" width="128.2" height="24" rx="4"/>
+<text class="t1" x="266.2" y="219" font-size="13" font-weight="600">10.3 GB with kvbranch</text>
+<line class="ram" x1="428.7" y1="74" x2="428.7" y2="248" stroke-width="2" stroke-dasharray="5 4"/>
+<text class="t1" x="434.7" y="74" font-size="12">24 GB: all the RAM this Mac has</text>
+<text class="t2" x="20" y="286" font-size="12">Measured on an M4 Pro, MLX 0.32. 32K copied is estimated from KV size (144 KiB/token); it cannot run here.</text>
+</svg>

@@ -1,0 +1,17 @@
+name: Feature or roadmap item
+description: Propose something new, or claim a roadmap item
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What and why
+      description: What you want kvbranch to do, and the agent or workload that needs it.
+    validations:
+      required: true
+  - type: checkboxes
+    id: claim
+    attributes:
+      label: Building it
+      options:
+        - label: I'd like to build this myself

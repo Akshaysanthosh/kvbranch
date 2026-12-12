@@ -1,0 +1,26 @@
+name: Bug report
+description: Something gives wrong output, crashes or uses more memory than expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected and what you got. Paste the smallest code that shows it.
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      placeholder: mlx-community/Qwen3-8B-4bit
+  - type: input
+    id: machine
+    attributes:
+      label: Mac and memory
+      placeholder: M4 Pro, 24 GB
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Output of `pip show mlx mlx-lm kvbranch | grep -E "Name|Version"`

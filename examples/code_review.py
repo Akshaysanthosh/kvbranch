@@ -1,9 +1,10 @@
-"""Demo: load a repo into context once, fork 8 review branches, decode them together.
+"""Load a codebase into context once, fork 8 reviewer branches, decode them together.
 
-.venv/bin/python demo.py --model models/Qwen3-8B-4bit --ctx 32768
+    python examples/code_review.py --model mlx-community/Qwen3-8B-4bit --ctx 32768
 """
 
 import argparse
+import glob
 import json
 import os
 import time
@@ -12,7 +13,6 @@ import mlx.core as mx
 from mlx_lm import load
 
 from kvbranch import Session
-from spike import build_prompt_tokens
 
 GB = 1024**3
 IDEAS = [
@@ -26,6 +26,21 @@ IDEAS = [
     "Summarize the architecture of this code in two sentences.",
 ]
 SLOT_CODE, SLOT_Q = "@@CODE@@", "@@QUESTION@@"
+
+
+def build_prompt_tokens(tokenizer, n_tokens):
+    """A long code context: the mlx_lm source tree, cut to exactly n_tokens."""
+    import mlx_lm
+
+    root = os.path.dirname(mlx_lm.__file__)
+    parts = []
+    for path in sorted(glob.glob(os.path.join(root, "**", "*.py"), recursive=True)):
+        with open(path) as f:
+            parts.append(f"# file: {os.path.relpath(path, root)}\n{f.read()}\n")
+    toks = tokenizer.encode("".join(parts), add_special_tokens=False)
+    while len(toks) < n_tokens:
+        toks = toks + toks
+    return toks[:n_tokens]
 
 
 def chat_parts(tok, ctx_tokens):
@@ -46,7 +61,7 @@ def chat_parts(tok, ctx_tokens):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="models/Qwen3-8B-4bit")
+    ap.add_argument("--model", default="mlx-community/Qwen3-8B-4bit", help="HF repo id or local path")
     ap.add_argument("--ctx", type=int, default=32768)
     ap.add_argument("--branches", type=int, default=8)
     ap.add_argument("--gen", type=int, default=96)

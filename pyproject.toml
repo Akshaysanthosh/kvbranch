@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kvbranch"
+version = "0.1.0"
+description = "Fork, snapshot and roll back a local LLM's KV cache on Apple silicon (MLX)."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["mlx>=0.30", "mlx-lm>=0.30"]
+keywords = ["llm", "mlx", "kv-cache", "apple-silicon", "inference", "agents", "tree-search"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: MacOS",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.urls]
+Homepage = "https://github.com/Akshaysanthosh/kvbranch"
+Issues = "https://github.com/Akshaysanthosh/kvbranch/issues"
+
+[tool.setuptools]
+packages = ["kvbranch"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
