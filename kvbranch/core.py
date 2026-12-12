@@ -330,6 +330,18 @@ class Session:
             br.tail.length += L
         return logits
 
+    def step(self, branches: List[Branch], tokens: Sequence[int]):
+        """Append one token to each branch in a single batched forward pass; updates each branch's logits."""
+        if len(branches) != len(tokens):
+            raise ValueError("need exactly one token per branch")
+        for br in branches:
+            br._check()
+        logits = self._forward(list(branches), mx.array(list(tokens))[:, None])
+        for i, (br, t) in enumerate(zip(branches, tokens)):
+            br.logits = logits[i, -1]
+            br.tokens.append(int(t))
+        mx.eval([br.logits for br in branches])
+
     def generate(
         self,
         branches: List[Branch],
@@ -354,16 +366,10 @@ class Session:
             nxt = sampler(mx.stack([br.logits for br in active]))
             mx.eval(nxt)
             toks = nxt.tolist()
-            logits = self._forward(active, nxt[:, None])
-            still = []
-            for i, (br, t) in enumerate(zip(active, toks)):
-                br.logits = logits[i, -1]
-                br.tokens.append(t)
+            self.step(active, toks)
+            for br, t in zip(active, toks):
                 out[br.id].append(t)
-                if t not in stop_tokens:
-                    still.append(br)
-            mx.eval([br.logits for br in active])
-            active = still
+            active = [br for br, t in zip(active, toks) if t not in stop_tokens]
         return [out[br.id] for br in branches]
 
     def memory(self, branches: Sequence[Branch]) -> dict:
