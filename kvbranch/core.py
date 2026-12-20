@@ -55,6 +55,8 @@ class Segment:
         first = next(k for k in keys if k is not None)  # recurrent layers hold None
         self.length = (first[1] if bits else first).shape[2]
         self.id = next(Segment._ids)
+        # Pieces made by split() are views: they keep the whole original buffer alive.
+        self.buffer_id, self.buffer_bytes = self.id, self.nbytes
 
     def kv(self, layer: int):
         """Full-precision (K, V) for a layer, dequantizing if needed."""
@@ -63,6 +65,27 @@ class Segment:
             k = mx.dequantize(*k, group_size=self.group_size, bits=self.bits)
             v = mx.dequantize(*v, group_size=self.group_size, bits=self.bits)
         return k, v
+
+    def _map(self, fn) -> "Segment":
+        """A segment with fn applied to every stored array (positions are always axis 2)."""
+        f = lambda x: None if x is None else (tuple(fn(a) for a in x) if isinstance(x, tuple) else fn(x))
+        return Segment([f(k) for k in self.keys], [f(v) for v in self.values], self.bits, self.group_size)
+
+    def split(self, n: int) -> "tuple[Segment, Segment]":
+        """Two segments covering positions [0, n) and [n, length). Both are views; nothing is copied."""
+        if not 0 < n < self.length:
+            raise ValueError(f"split point must be between 0 and {self.length}, got {n}")
+        parts = self._map(lambda a: a[..., :n, :]), self._map(lambda a: a[..., n:, :])
+        for seg in parts:
+            seg.buffer_id, seg.buffer_bytes = self.buffer_id, self.buffer_bytes
+        return parts
+
+    def detach(self) -> "Segment":
+        """A copy that owns its memory, so the buffer this segment is a view of can be released."""
+        idx = mx.arange(self.length)
+        seg = self._map(lambda a: mx.take(a, idx, axis=2))
+        mx.eval([a for x in seg.keys + seg.values if x is not None for a in (x if isinstance(x, tuple) else (x,))])
+        return seg
 
     @property
     def nbytes(self) -> int:

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 (2026-12-20)
+
+**Fixed**
+- Server: a request now reuses the longest prefix it shares with any earlier one. Before, the cache only helped when a new prompt extended a whole earlier prompt, so agents that shared a system prompt but asked different things prefilled it again each time. Qwen3-8B, 2.8K-token system prompt: the second agent's answer takes 0.8 s instead of 8.7 s.
+- Hybrid models, whose recurrent state can't be cut, get extra snapshots after the system prompt and before the assistant header.
+- The cache budget counts the full buffer behind a split segment, and releases buffers that are mostly unused.
+
 ## 0.2.0 (2026-12-12)
 
 First release on PyPI.
