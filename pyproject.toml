@@ -9,7 +9,7 @@ description = "Fork, snapshot and roll back a local LLM's KV cache on Apple sili
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
-dependencies = ["mlx>=0.30", "mlx-lm>=0.30"]
+dependencies = ["mlx>=0.30", "mlx-lm>=0.32"]
 keywords = ["llm", "mlx", "kv-cache", "apple-silicon", "inference", "agents", "tree-search"]
 classifiers = [
     "Programming Language :: Python :: 3",

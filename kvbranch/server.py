@@ -3,199 +3,167 @@
     python -m kvbranch.server --model mlx-community/Qwen3-8B-4bit --port 8080
 
 What branching adds to a plain server:
-- `n` > 1 prefills the prompt once and decodes the n completions as one batch from forks.
+- Requests decode together. Ones that share a long prefix (agents with the same system prompt and
+  tools, n > 1, follow-up turns) store it once and read it once per token.
 - Prefix cache: after each request the prompt and the finished conversation are kept as snapshots.
   A later request forks from the longest prefix it shares with any of them and prefills only the
-  rest (multi-turn chat, agents sharing a long system prompt or document).
+  rest.
 
-Endpoints: GET /v1/models, POST /v1/chat/completions, POST /v1/completions (both with "stream").
-Uses only the standard library. Requests are served one at a time.
+Endpoints: GET /v1/models, POST /v1/chat/completions (with tools), POST /v1/completions, both with
+"stream". Uses only the standard library.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
-import threading
+import queue
+import select
+import socket
 import time
 import uuid
-from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Iterator, List, Optional, Sequence, Tuple
 
 import mlx.core as mx
 
-from .core import Branch, Session, Snapshot
+from .core import Session
+from .scheduler import Engine, PrefixCache, Request, _common_prefix  # noqa: F401 (Engine: public name)
+
+KEEPALIVE_S = 10
 
 
-def _sampler(temperature: float, top_p: float):
-    from mlx_lm.sample_utils import make_sampler
+# --------------------------------------------------------------------------------------
+# Text out of tokens
+# --------------------------------------------------------------------------------------
+class Detokenizer:
+    """Text piece by piece, decoding only a short window, never half a character."""
 
-    s = make_sampler(temp=temperature, top_p=top_p if 0 < top_p < 1 else 0.0)
-    # mlx-lm samplers expect log-probabilities (top-p ranks by them); branches hold raw logits.
-    return lambda logits: s(logits - mx.logsumexp(logits, axis=-1, keepdims=True))
+    def __init__(self, tok):
+        self.tok, self.toks, self.start, self.read = tok, [], 0, 0
+
+    def add(self, token: int) -> str:
+        self.toks.append(token)
+        return self._take()
+
+    def _take(self, final: bool = False) -> str:
+        old = self.tok.decode(self.toks[self.start : self.read]) if self.read > self.start else ""
+        new = self.tok.decode(self.toks[self.start :]) if len(self.toks) > self.start else ""
+        if len(new) <= len(old) or (new.endswith("\ufffd") and not final):
+            return ""
+        self.start, self.read = self.read, len(self.toks)
+        return new[len(old) :]
+
+    def finish(self) -> str:
+        return self._take(final=True)
 
 
-def _common_prefix(a: Sequence[int], b: Sequence[int]) -> int:
-    n = min(len(a), len(b))
-    if tuple(a[:n]) == tuple(b[:n]):
-        return n
-    return next(i for i in range(n) if a[i] != b[i])
+class ReplyParser:
+    """Splits a reply, as it is written, into ("reasoning" | "content", text) and ("tool", raw call).
 
+    Text that might be the start of a marker or stop string is held back until it is clear.
+    After a stop string, `stopped` is True and the rest is ignored."""
 
-class PrefixCache:
-    """Snapshots keyed by the token sequence they hold, evicted least-recently-used over a byte budget.
+    def __init__(self, think: Tuple[Optional[str], Optional[str]] = (None, None),
+                 tool: Tuple[Optional[str], Optional[str]] = (None, None), stops: Sequence[str] = (),
+                 thinking: bool = False):
+        self.think, self.tool, self.stops = think, tool, [s for s in stops if s]
+        self.mode = "reasoning" if thinking else "content"
+        self.buf = ""
+        self.trim = thinking  # at the start of a section: drop the newlines after its marker
+        self.stopped = False
 
-    A lookup reuses the longest prefix shared with *any* entry. If the shared part ends inside a
-    segment, the segment is split in place for every entry that holds it, so all later requests fork
-    from the same shared piece. Recurrent state can't be cut, so entries of hybrid models are only
-    reused whole; the server saves extra snapshots at useful points for them.
-    """
+    def _markers(self) -> List[str]:
+        if self.mode == "reasoning":
+            return [self.think[1]]
+        if self.mode == "tool":
+            return [self.tool[1]] if self.tool[1] else []
+        return [m for m in (self.think[0], self.tool[0]) if m] + self.stops
 
-    def __init__(self, max_bytes: int, min_match: int = 128):
-        self.max_bytes = max_bytes
-        self.min_match = min_match  # shorter partial matches aren't worth an extra segment per decode step
-        self.items: "OrderedDict[Tuple[int, ...], Snapshot]" = OrderedDict()
-
-    def lookup(self, tokens: Sequence[int]) -> Tuple[Optional[Snapshot], int]:
-        """(snapshot, length) for the longest reusable prefix of `tokens`. Unless the snapshot covers all
-        of `tokens` and has logits, at least one token is left to feed."""
-        tokens = tuple(tokens)
-        best, n, whole = None, 0, False
-        for key, snap in self.items.items():
-            c = _common_prefix(key, tokens)
-            if c == len(key) and (c < len(tokens) or snap.logits is not None):
-                if c > n or (c == n and not whole):
-                    best, n, whole = key, c, True
+    def feed(self, text: str, final: bool = False) -> List[Tuple[str, str]]:
+        out: List[Tuple[str, str]] = []
+        self.buf += text
+        while not self.stopped:
+            marks = self._markers()
+            hits = [(self.buf.find(m), -len(m), m) for m in marks if m in self.buf]
+            if hits:
+                at, _, m = min(hits)
+                text = self.buf[:at]
+                if self.mode == "reasoning" or (self.mode == "content" and m == self.tool[0]):
+                    text = text.rstrip()  # blank lines before a marker belong to the format
+                self._emit(out, text, closing=True)
+                self.buf = self.buf[at + len(m) :]
+                self._switch(m)
                 continue
-            c = min(c, len(tokens) - 1)
-            if c > n and c >= self.min_match and not any(st is not None for st in snap.state or ()):
-                best, n, whole = key, c, False
-        if best is None:
-            return None, 0
-        self.items.move_to_end(best)
-        return (self.items[best] if whole else self._cut(best, n)), n
-
-    def _cut(self, key: Tuple[int, ...], n: int) -> Snapshot:
-        end = 0
-        for i, seg in enumerate(self.items[key].path):
-            if end + seg.length > n:
-                if n > end:
-                    self._replace({seg.id: seg.split(n - end)})
-                    i += 1
+            if self.mode == "tool":
+                if final:
+                    self._emit(out, self.buf, closing=True)
+                    self.buf = ""
                 break
-            end += seg.length
-        return Snapshot(self.items[key].path[:i], None)
+            keep = 0 if final else max((k for m in marks for k in range(1, len(m)) if self.buf.endswith(m[:k])), default=0)
+            cut = len(self.buf) - keep
+            if not final and (self.mode == "reasoning" or self.tool[0]):
+                cut = len(self.buf[:cut].rstrip())  # dropped if a marker follows
+            self._emit(out, self.buf[:cut])
+            self.buf = self.buf[cut:]
+            break
+        return out
 
-    def _replace(self, new: dict):
-        """Swap segments (by id) for equivalent ones in every entry."""
-        for key, snap in self.items.items():
-            if any(seg.id in new for seg in snap.path):
-                path = tuple(p for seg in snap.path for p in new.get(seg.id, (seg,)))
-                self.items[key] = Snapshot(path, snap.logits, snap.state)
+    def _switch(self, marker: str):
+        if self.mode == "content" and marker in self.stops and marker not in (self.think[0], self.tool[0]):
+            self.stopped = True
+        elif self.mode == "content":
+            self.mode = "reasoning" if marker == self.think[0] else "tool"
+        else:
+            self.mode = "content"
+        self.trim = self.mode != "tool"
 
-    def add(self, tokens: Sequence[int], snap: Snapshot):
-        key = tuple(tokens)
-        if key:
-            self.items[key] = snap
-            self.items.move_to_end(key)
-            self._evict()
-
-    def _segments(self) -> dict:
-        return {seg.id: seg for snap in self.items.values() for seg in snap.path}
-
-    def nbytes(self) -> int:
-        """Memory the entries keep alive: each underlying buffer once, at its full size."""
-        return sum({seg.buffer_id: seg.buffer_bytes for seg in self._segments().values()}.values())
-
-    def _evict(self):
-        while len(self.items) > 1 and self.nbytes() > self.max_bytes:
-            self.items.popitem(last=False)
-            self._release_buffers()
-
-    def _release_buffers(self):
-        """Copy out pieces that keep a mostly unused buffer alive after the rest of it was evicted."""
-        held = {}
-        for seg in self._segments().values():
-            held.setdefault(seg.buffer_id, []).append(seg)
-        self._replace({seg.id: (seg.detach(),) for segs in held.values()
-                       if 2 * sum(s.nbytes for s in segs) < segs[0].buffer_bytes for seg in segs})
+    def _emit(self, out, text: str, closing: bool = False):
+        if self.mode == "tool":
+            if closing:
+                out.append(("tool", text))
+            return
+        if self.trim:
+            text = text.lstrip("\n")
+            self.trim = not text
+        if text:
+            out.append((self.mode, text))
 
 
-class Engine:
-    """Token-level generation with fork-based n and the prefix cache. No HTTP in here."""
+class ToolCalls:
+    """Raw calls -> OpenAI tool_calls entries, using mlx-lm's parser for the model."""
 
-    def __init__(self, session: Session, cache_bytes: int = 4 << 30):
-        self.session = session
-        self.cache = PrefixCache(cache_bytes)
-        self.lock = threading.Lock()
+    def __init__(self, tok, tools):
+        self.tok, self.tools, self.count = tok, tools, 0
 
-    def _start(self, prompt: Sequence[int], save_at: Sequence[int] = ()) -> Tuple[Branch, int]:
-        snap, hit = self.cache.lookup(prompt)
-        br = self.session.new_branch(snap)
-        rest = list(prompt[hit:])
-        if rest:
-            pos = hit
-            if self.session.state_sizes:  # recurrent state can't be cut later, so save it on the way
-                for p in sorted(set(save_at)):
-                    if pos < p < len(prompt) and p >= self.cache.min_match:
-                        br.feed(prompt[pos:p])
-                        self.cache.add(prompt[:p], br.snapshot())
-                        pos = p
-            br.feed(prompt[pos:])
-        elif br.logits is None:
-            raise ValueError("empty prompt")
-        self.cache.add(prompt, br.snapshot())
-        return br, hit
-
-    def stream(self, prompt: Sequence[int], n: int = 1, max_tokens: int = 256, temperature: float = 0.0,
-               top_p: float = 1.0, stop_tokens: Optional[set] = None, seed: Optional[int] = None,
-               save_at: Sequence[int] = ()) -> Iterator[Tuple[int, int, Optional[str]]]:
-        """Yield (choice index, token, finish_reason or None). finish_reason is set on a choice's last token.
-        `save_at`: prompt positions worth a snapshot of their own (used for hybrid models only)."""
-        if seed is not None:
-            mx.random.seed(seed)
-        sample = _sampler(temperature, top_p)
-        stop_tokens = stop_tokens or set()
-        with self.lock:
-            root, self.last_cache_hit = self._start(prompt, save_at)
-            branches = root.fork(n) if n > 1 else [root]
-            active = list(range(n))
-            gen = [[] for _ in range(n)]
-            try:
-                for step in range(max_tokens):
-                    if not active:
-                        break
-                    toks = sample(mx.stack([branches[i].logits for i in active])).tolist()
-                    last = step == max_tokens - 1
-                    still = []
-                    for i, t in zip(active, toks):
-                        gen[i].append(t)
-                        reason = "stop" if t in stop_tokens else ("length" if last else None)
-                        yield i, t, reason
-                        if reason is None:
-                            still.append(i)
-                    if still and not last:
-                        self.session.step([branches[i] for i in still], [gen[i][-1] for i in still])
-                    active = still
-                # Keep each finished conversation for the next turn. A choice's last token (stop token or
-                # the one that hit max_tokens) was never fed, so the branch holds prompt + gen[:-1].
-                for i, br in enumerate(branches):
-                    if len(gen[i]) > 1:
-                        self.cache.add(list(prompt) + gen[i][:-1], br.snapshot())
-            finally:
-                for br in branches:
-                    br.free()
-                if n > 1:
-                    root.free()
+    def parse(self, raw: str) -> Optional[List[dict]]:
+        try:
+            calls = self.tok.tool_parser(raw, self.tools)
+            calls = calls if isinstance(calls, list) else [calls]
+            out = []
+            for c in calls:
+                args = c.get("arguments", {})
+                out.append({"index": self.count + len(out), "id": c.get("id") or "call_" + uuid.uuid4().hex[:24],
+                            "type": "function", "function": {"name": str(c["name"]), "arguments": args if isinstance(
+                                args, str) else json.dumps(args, ensure_ascii=False)}})
+        except Exception:  # parsers raise many things on malformed or cut-off calls
+            return None
+        self.count += len(out)
+        return out
 
 
 # --------------------------------------------------------------------------------------
 # HTTP
 # --------------------------------------------------------------------------------------
+class Disconnected(Exception):
+    pass
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = "kvbranch"
     app: "App"
+    streaming = False
 
     def log_message(self, fmt, *args):
         if self.app.verbose:
@@ -209,6 +177,31 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _error(self, code: int, message: str, kind: str):
+        err = {"error": {"message": message, "type": kind}}
+        if self.streaming:  # the 200 has gone out already
+            self.send_event(err)
+        else:
+            self._json(code, err)
+
+    def start_stream(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.streaming = True
+
+    def send_event(self, obj):
+        self.wfile.write(b"data: " + (obj if isinstance(obj, bytes) else json.dumps(obj).encode()) + b"\n\n")
+        self.wfile.flush()
+
+    def gone(self) -> bool:
+        """True if the client has closed the connection."""
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
+        except (OSError, ValueError):
+            return True
+
     def do_GET(self):
         if self.path.rstrip("/") == "/v1/models":
             return self._json(200, {"object": "list", "data": [{"id": self.app.model_id, "object": "model", "owned_by": "local"}]})
@@ -219,39 +212,88 @@ class _Handler(BaseHTTPRequestHandler):
         if route not in ("/v1/chat/completions", "/v1/completions"):
             return self._json(404, {"error": {"message": f"no route {self.path}"}})
         try:
-            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-            self.app.handle(self, route.endswith("chat/completions"), req)
-        except (ValueError, KeyError, TypeError) as e:
-            self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
+            try:
+                req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                if not isinstance(req, dict):
+                    raise ValueError("the request body must be a JSON object")
+                self.app.handle(self, route.endswith("chat/completions"), req)
+            except (Disconnected, ConnectionError):
+                pass
+            except KeyError as e:
+                self._error(400, f"missing field {e}", "invalid_request_error")
+            except (ValueError, TypeError, MemoryError) as e:
+                self._error(400, str(e), "invalid_request_error")
+            except Exception as e:
+                self._error(500, f"{type(e).__name__}: {e}", "server_error")
+        except ConnectionError:
+            pass
+
+
+def _clean_messages(messages) -> List[dict]:
+    """OpenAI messages in the shape chat templates expect: text content, arguments as objects, and one
+    system message at the start (some templates reject a system + developer pair)."""
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("messages must be a non-empty list")
+    out: List[dict] = []
+    for m in copy.deepcopy(messages):
+        if m["role"] == "developer":
+            m["role"] = "system"
+        c = m.get("content")
+        if isinstance(c, list):
+            if any(p.get("type") != "text" for p in c):
+                raise ValueError("only text content is supported")
+            c = "".join(p["text"] for p in c)
+        m["content"] = c or ""
+        for call in m.get("tool_calls") or []:
+            f = call["function"]
+            if isinstance(f.get("arguments"), str):
+                f["arguments"] = json.loads(f["arguments"] or "{}")
+        if out and len(out) == 1 and m["role"] == out[0]["role"] == "system":
+            out[0]["content"] += "\n\n" + m["content"]
+        else:
+            out.append(m)
+    return out
 
 
 class App:
-    def __init__(self, engine: Engine, tokenizer, model_id: str, verbose: bool = False):
+    def __init__(self, engine: Engine, tokenizer, model_id: str, verbose: bool = False, max_tokens: int = 2048):
         self.engine, self.tok, self.model_id, self.verbose = engine, tokenizer, model_id, verbose
+        self.max_tokens = max_tokens
         self.eos = set(getattr(tokenizer, "eos_token_ids", []) or [])
+
+    def _tools(self, req) -> Optional[list]:
+        tools, choice = req.get("tools"), req.get("tool_choice")
+        if choice not in (None, "auto", "none"):
+            raise ValueError("tool_choice can only be 'auto' or 'none': kvbranch can't force a tool call")
+        if not tools or choice == "none":
+            return None
+        if any(t.get("type") != "function" for t in tools):
+            raise ValueError("only tools of type 'function' are supported")
+        if getattr(self.tok, "tool_parser", None) is None:
+            raise ValueError("this model has no tool-call format that mlx-lm can parse")
+        return tools
 
     def prompt_tokens(self, chat: bool, req, add_generation_prompt: bool = True) -> List[int]:
         if chat:
-            msgs = req["messages"]
-            kw = {"enable_thinking": req["enable_thinking"]} if "enable_thinking" in req else {}
-            return list(self.tok.apply_chat_template(msgs, add_generation_prompt=add_generation_prompt, tokenize=True,
-                                                     **kw))
+            kw = dict(req.get("chat_template_kwargs") or {})
+            if "enable_thinking" in req:
+                kw["enable_thinking"] = req["enable_thinking"]
+            if tools := self._tools(req):
+                kw["tools"] = tools
+            return list(self.tok.apply_chat_template(_clean_messages(req["messages"]), tokenize=True,
+                                                     add_generation_prompt=add_generation_prompt, **kw))
         p = req["prompt"]
         return list(p) if isinstance(p, list) else self.tok.encode(p)
 
     def save_points(self, prompt: List[int], req) -> List[int]:
         """Where later chat prompts are likely to diverge from this one: after the system prompt, and
         before the assistant header (templates may rewrite what follows it on the next turn)."""
-        msgs = req["messages"]
-        system = []
-        for m in msgs:
-            if m.get("role") not in ("system", "developer"):
-                break
-            system.append(m)
+        msgs = _clean_messages(req["messages"])
+        system = msgs[:1] if msgs[0]["role"] == "system" else []
         render = lambda m, gen: self.prompt_tokens(True, {**req, "messages": m}, gen)
         points = []
         try:
-            if system:
+            if system or req.get("tools"):
                 a, b = (render(system + [{"role": "user", "content": c}], True) for c in ("a", "b"))
                 points.append(_common_prefix(a[: _common_prefix(a, b)], prompt))
             points.append(_common_prefix(render(msgs, False), prompt))
@@ -259,82 +301,145 @@ class App:
             pass
         return points
 
+    def _parser(self, chat: bool, req, prompt: List[int], stops) -> ReplyParser:
+        if not chat:
+            return ReplyParser(stops=stops)
+        start, end = getattr(self.tok, "think_start", None), getattr(self.tok, "think_end", None)
+        tail = self.tok.decode(prompt[-64:]) if start else ""
+        tool = (self.tok.tool_call_start, self.tok.tool_call_end) if self._tools(req) else (None, None)
+        return ReplyParser((start, end) if start and end else (None, None), tool, stops,
+                           thinking=bool(start and end) and tail.rfind(start) > tail.rfind(end))
+
     def handle(self, h: _Handler, chat: bool, req):
+        if (req.get("response_format") or {}).get("type", "text") != "text":
+            raise ValueError("response_format is not supported")
+        if req.get("logprobs"):
+            raise ValueError("logprobs are not supported")
         prompt = self.prompt_tokens(chat, req)
-        n = int(req.get("n", 1))
-        if not 1 <= n <= 64:
-            raise ValueError("n must be between 1 and 64")
+        n = int(req.get("n") or 1)
         stops = [req["stop"]] if isinstance(req.get("stop"), str) else list(req.get("stop") or [])
-        kw = dict(n=n, max_tokens=int(req.get("max_tokens") or req.get("max_completion_tokens") or 256),
-                  temperature=float(req.get("temperature", 1.0 if n > 1 else 0.0)), top_p=float(req.get("top_p", 1.0)),
-                  stop_tokens=self.eos, seed=req.get("seed"))
+        num = lambda name, default: float(default if req.get(name) is None else req[name])
+        r = Request(prompt, n=n, max_tokens=int(req.get("max_tokens") or req.get("max_completion_tokens") or self.max_tokens),
+                    temperature=num("temperature", 1.0 if n > 1 else 0.0), top_p=num("top_p", 1.0),
+                    stop_tokens=self.eos, seed=req.get("seed"))
         if chat and self.engine.session.state_sizes:
-            kw["save_at"] = self.save_points(prompt, req)
-        rid = ("chatcmpl-" if chat else "cmpl-") + uuid.uuid4().hex[:24]
-        created = int(time.time())
-        obj = "chat.completion" if chat else "text_completion"
+            r.save_at = self.save_points(prompt, req)
         t0 = time.perf_counter()
-        events = self.engine.stream(prompt, **kw)
-        if req.get("stream"):
-            return self._stream(h, chat, rid, created, obj, n, events, stops)
+        self.engine.submit(r)
+        try:
+            (self._stream if req.get("stream") else self._reply)(h, chat, req, r, stops, t0)
+        finally:
+            r.cancel()
 
-        toks = [[] for _ in range(n)]
-        reasons = ["length"] * n
-        for i, t, r in events:
-            if r != "stop":
-                toks[i].append(t)
-            if r:
-                reasons[i] = r
-        choices = []
-        for i in range(n):
-            text, hit = _apply_stops(self.tok.decode(toks[i]), stops)
-            reason = "stop" if hit else reasons[i]
-            choices.append({"index": i, "finish_reason": reason,
-                            **({"message": {"role": "assistant", "content": text}} if chat else {"text": text})})
-        completion = sum(map(len, toks))
-        h._json(200, {"id": rid, "object": obj, "created": created, "model": self.model_id, "choices": choices,
-                      "usage": {"prompt_tokens": len(prompt), "completion_tokens": completion,
-                                "total_tokens": len(prompt) + completion},
-                      "kvbranch": {"cached_prompt_tokens": self.engine.last_cache_hit,
-                                   "seconds": round(time.perf_counter() - t0, 3)}})
+    def _events(self, h: _Handler, r: Request) -> Iterator[Tuple[int, int, Optional[str]]]:
+        """Events from the engine, watching for the client going away."""
+        last = time.monotonic()
+        while True:
+            try:
+                ev = r.events.get(timeout=0.5)
+            except queue.Empty:
+                if h.gone():
+                    raise Disconnected
+                if h.streaming and time.monotonic() - last > KEEPALIVE_S:
+                    h.wfile.write(b": working\n\n")  # so clients don't time out during a long prefill
+                    h.wfile.flush()
+                    last = time.monotonic()
+                continue
+            if ev is None:
+                return
+            if isinstance(ev, Exception):
+                raise ev
+            if not h.streaming and time.monotonic() - last > 0.5:
+                last = time.monotonic()
+                if h.gone():
+                    raise Disconnected
+            yield ev
 
-    def _stream(self, h, chat, rid, created, obj, n, events, stops):
-        h.send_response(200)
-        h.send_header("Content-Type", "text/event-stream")
-        h.send_header("Cache-Control", "no-cache")
-        h.end_headers()
-        toks = [[] for _ in range(n)]
-        sent = [""] * n
-        done = [False] * n
-
-        def emit(i, delta, reason):
-            payload = {"index": i, "finish_reason": reason}
-            payload.update({"delta": {"content": delta} if delta or not reason else {}} if chat else {"text": delta})
-            chunk = {"id": rid, "object": obj + ".chunk" if chat else obj, "created": created,
-                     "model": self.model_id, "choices": [payload]}
-            h.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
-            h.wfile.flush()
-
-        for i, t, r in events:
+    def _pieces(self, h, chat, req, r: Request, stops, usage: dict) -> Iterator[Tuple[int, dict, Optional[str]]]:
+        """(choice, delta, finish_reason or None). A delta holds content, reasoning_content or tool_calls."""
+        tools = self._tools(req) if chat else None
+        one_call = req.get("parallel_tool_calls") is False
+        detok = [Detokenizer(self.tok) for _ in range(r.n)]
+        parser = [self._parser(chat, req, r.prompt, stops) for _ in range(r.n)]
+        calls = [ToolCalls(self.tok, tools) for _ in range(r.n)]
+        done = [False] * r.n
+        usage["completion_tokens"] = 0
+        for i, t, reason in self._events(h, r):
             if done[i]:
                 continue
-            if r != "stop":
-                toks[i].append(t)
-            text, hit = _apply_stops(self.tok.decode(toks[i]), stops)
-            if text.endswith("�") and not (r or hit):
-                continue  # incomplete UTF-8 sequence: wait for the next token
-            delta = text[len(sent[i]):]
-            sent[i] = text
-            reason = "stop" if hit else r
-            emit(i, delta, reason)
-            done[i] = reason is not None
-        h.wfile.write(b"data: [DONE]\n\n")
-        h.wfile.flush()
+            usage["completion_tokens"] += 1
+            text = detok[i].add(t) if reason != "stop" else ""
+            if reason:
+                text += detok[i].finish()
+            for kind, s in parser[i].feed(text, final=reason is not None):
+                if kind == "tool":
+                    parsed = calls[i].parse(s)
+                    if parsed is None:  # not a valid call: show the client what the model wrote
+                        end = self.tok.tool_call_end if reason is None else ""
+                        yield i, {"content": self.tok.tool_call_start + s + end}, None
+                        continue
+                    if one_call:
+                        parsed = [c for c in parsed if c["index"] == 0]
+                    if parsed:
+                        yield i, {"tool_calls": parsed}, None
+                else:
+                    yield i, {"reasoning_content" if kind == "reasoning" else "content": s}, None
+            if parser[i].stopped:
+                r.finish(i)
+                reason = "stop"
+            if reason:
+                done[i] = True
+                yield i, {}, "tool_calls" if reason == "stop" and calls[i].count else reason
+        usage.update(prompt_tokens=len(r.prompt), total_tokens=len(r.prompt) + usage["completion_tokens"],
+                     prompt_tokens_details={"cached_tokens": r.cached_tokens})
+
+    def _reply(self, h, chat, req, r, stops, t0):
+        usage: dict = {}
+        msgs = [{"role": "assistant", "content": ""} for _ in range(r.n)]
+        reasons = ["length"] * r.n
+        for i, delta, reason in self._pieces(h, chat, req, r, stops, usage):
+            for k, v in delta.items():
+                msgs[i][k] = msgs[i][k] + v if k in msgs[i] else v
+            reasons[i] = reason or reasons[i]
+        choices = []
+        for i, m in enumerate(msgs):
+            if "tool_calls" in m:
+                m["tool_calls"] = [{k: v for k, v in c.items() if k != "index"} for c in m["tool_calls"]]
+                m["content"] = m["content"] or None
+            choices.append({"index": i, "finish_reason": reasons[i],
+                            **({"message": m} if chat else {"text": m["content"]})})
+        h._json(200, {**self._head(chat, False), "choices": choices, "usage": usage,
+                      "kvbranch": {"cached_prompt_tokens": r.cached_tokens, "seconds": round(time.perf_counter() - t0, 3)}})
+
+    def _head(self, chat: bool, chunk: bool) -> dict:
+        return {"id": ("chatcmpl-" if chat else "cmpl-") + uuid.uuid4().hex[:24],
+                "object": ("chat.completion.chunk" if chunk else "chat.completion") if chat else "text_completion",
+                "created": int(time.time()), "model": self.model_id}
+
+    def _stream(self, h, chat, req, r, stops, t0):
+        h.start_stream()
+        head, usage = self._head(chat, True), {}
+
+        def send(i, delta, reason):
+            body = {"delta": delta} if chat else {"text": delta.get("content", "")}
+            h.send_event({**head, "choices": [{"index": i, "finish_reason": reason, **body}]})
+
+        if chat:
+            for i in range(r.n):
+                send(i, {"role": "assistant", "content": ""}, None)
+        for i, delta, reason in self._pieces(h, chat, req, r, stops, usage):
+            send(i, delta, reason)
+        if (req.get("stream_options") or {}).get("include_usage"):
+            h.send_event({**head, "choices": [], "usage": usage})
+        h.send_event(b"[DONE]")
 
 
-def _apply_stops(text: str, stops: List[str]) -> Tuple[str, bool]:
-    cut = min((text.find(s) for s in stops if s and s in text), default=-1)
-    return (text[:cut], True) if cut >= 0 else (text, False)
+def serve(app: App, host: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
+    """A server ready for serve_forever(), with the engine running on its own thread."""
+    srv = ThreadingHTTPServer((host, port), type("Handler", (_Handler,), {"app": app}))
+    srv.daemon_threads = True
+    app.engine.start()
+    return srv
 
 
 def main(argv=None):
@@ -343,15 +448,21 @@ def main(argv=None):
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--cache-gb", type=float, default=4.0, help="prefix-cache budget for KV snapshots")
+    ap.add_argument("--memory-gb", type=float, help="limit for all KV, running requests included (default: what this "
+                                                    "Mac's GPU can use, less the model and 2 GB)")
+    ap.add_argument("--max-branches", type=int, default=16, help="completions decoded at the same time; more wait")
+    ap.add_argument("--max-tokens", type=int, default=2048, help="longest reply when a request doesn't say")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args(argv)
 
     from mlx_lm import load
 
     model, tok = load(args.model)
-    engine = Engine(Session(model, tok), cache_bytes=int(args.cache_gb * (1 << 30)))
-    _Handler.app = App(engine, tok, args.model, args.verbose)
-    srv = ThreadingHTTPServer((args.host, args.port), _Handler)
+    GB = 1 << 30
+    room = mx.device_info()["max_recommended_working_set_size"] - mx.get_active_memory() - 2 * GB
+    memory = int(args.memory_gb * GB) if args.memory_gb else max(room, GB // 2)
+    engine = Engine(Session(model, tok), int(min(args.cache_gb * GB, memory)), args.max_branches, memory)
+    srv = serve(App(engine, tok, args.model, args.verbose, args.max_tokens), args.host, args.port)
     print(f"kvbranch server: http://{args.host}:{args.port}/v1  (model {args.model})", flush=True)
     try:
         srv.serve_forever()
