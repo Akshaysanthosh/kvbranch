@@ -256,7 +256,7 @@ def test_long_segment_split():
 def test_unsupported_model():
     class Fake:
         class args:
-            model_type = "gemma3_text"  # sliding-window layers: not supported yet
+            model_type = "gemma3n"  # shares K/V between layers: not supported yet
         layers = []
     try:
         Session(Fake())

@@ -31,6 +31,8 @@ SUPPORTED_MODEL_TYPES = {
     "qwen3", "qwen3_moe", "qwen2", "llama", "mistral", "phi3", "granite", "olmo2",
     # hybrid: some layers are recurrent (gated delta net) with a fixed-size state per branch
     "qwen3_next", "qwen3_5", "qwen3_5_moe", "lfm2", "nemotron_h", "granitemoehybrid",
+    # sliding window: some layers only attend the last few hundred or thousand tokens
+    "gemma3", "gemma3_text", "gpt_oss",
 }
 _TAIL_STEP = 256
 
@@ -58,9 +60,17 @@ class Segment:
         # Pieces made by split() are views: they keep the whole original buffer alive.
         self.buffer_id, self.buffer_bytes = self.id, self.nbytes
 
-    def kv(self, layer: int):
-        """Full-precision (K, V) for a layer, dequantizing if needed."""
+    def raw(self, layer: int, start: int = 0):
+        """A layer's K and V as stored, from position `start` of the segment on (a view)."""
+        cut = lambda a: a[..., start:, :]
         k, v = self.keys[layer], self.values[layer]
+        if not start:
+            return k, v
+        return (tuple(map(cut, k)), tuple(map(cut, v))) if self.bits else (cut(k), cut(v))
+
+    def kv(self, layer: int, start: int = 0):
+        """Full-precision (K, V) for a layer, dequantizing if needed."""
+        k, v = self.raw(layer, start)
         if self.bits:
             k = mx.dequantize(*k, group_size=self.group_size, bits=self.bits)
             v = mx.dequantize(*v, group_size=self.group_size, bits=self.bits)
@@ -292,12 +302,13 @@ class _LayerView:
             pass  # lengths are committed after the forward pass
         return keys, values  # ignored by attend()
 
-    def attend(self, queries, scale):
-        return self.batch.attend(self.layer, queries, scale)
+    def attend(self, queries, scale, sinks=None):
+        return self.batch.attend(self.layer, queries, scale, sinks)
 
 
 class _Batch:
-    def __init__(self, branches: List[Branch], L: int, n_layers: int):
+    def __init__(self, branches: List[Branch], L: int, n_layers: int, windows: dict):
+        self.windows = windows  # layer -> how many of the latest tokens it attends (sliding-window layers)
         self.branches = branches
         self.L = L
         self.n_layers = n_layers
@@ -307,42 +318,77 @@ class _Batch:
         # unique shared segments -> rows that see them
         rows = {}
         for i, br in enumerate(branches):
+            start = 0
             for seg in br.path:
-                rows.setdefault(seg.id, (seg, []))[1].append(i)
+                rows.setdefault(seg.id, (seg, start, []))[2].append(i)
+                start += seg.length
         self.segments = list(rows.values())
 
-    def attend(self, layer, queries, scale):
+    def attend(self, layer, queries, scale, sinks=None):
         B, H, L, D = queries.shape
+        window = self.windows.get(layer)
         if B == 1 and L > 1:
-            # Prefill one branch: use the fused kernel over its full key set (segments + tail).
-            # The partial-attention path would materialize an (L x context) score matrix.
-            br = self.branches[0]
-            tk, tv = br.tail.view(layer, br.tail.length + L)
-            if br.path:
-                kvs = [s.kv(layer) for s in br.path]
-                tk = mx.concatenate([k for k, _ in kvs] + [tk], axis=2)
-                tv = mx.concatenate([v for _, v in kvs] + [tv], axis=2)
-            return mx.fast.scaled_dot_product_attention(queries, tk, tv, scale=scale, mask="causal")
+            return self._prefill(layer, queries, scale, sinks, window)
         parts = [[] for _ in range(B)]  # per branch: list of (o, lse)
-        for seg, idx in self.segments:
-            q = queries if len(idx) == B else queries[mx.array(idx)]
-            if seg.bits:
-                o, lse = _shared_attention_quantized(q, seg.keys[layer], seg.values[layer], scale, seg.group_size, seg.bits)
-            else:
-                o, lse = _shared_attention(q, seg.keys[layer], seg.values[layer], scale)
-            for j, i in enumerate(idx):
-                parts[i].append((o[j], lse[j]))
+        # First position each branch still sees: all of them, or the last `window` including the new token.
+        low = [max(0, p + L - window) if window else 0 for p in self.start]
+        if window and L > 1:
+            raise NotImplementedError("several tokens at once for several branches, with a sliding window")
+        for seg, start, idx in self.segments:
+            cuts = {}
+            for i in idx:
+                cuts.setdefault(max(0, low[i] - start), []).append(i)
+            for cut, rows in cuts.items():
+                if cut >= seg.length:
+                    continue  # slid out of these branches' window
+                q = queries if len(rows) == B else queries[mx.array(rows)]
+                k, v = seg.raw(layer, cut)
+                # A cut segment has a new length at every step, so compiling it would never pay off.
+                if seg.bits:
+                    o, lse = _shared_attention_quantized(q, k, v, scale, seg.group_size, seg.bits, compiled=not cut)
+                else:
+                    o, lse = _shared_attention(q, k, v, scale, compiled=not cut)
+                for j, i in enumerate(rows):
+                    parts[i].append((o[j], lse[j]))
         for i, br in enumerate(self.branches):
             T = br.tail.length + L
             tk, tv = br.tail.view(layer, T)
+            if window and T > window:
+                tk, tv = tk[..., T - window :, :], tv[..., T - window :, :]
             mask = None
             if L > 1:
                 qpos = mx.arange(T - L, T)[:, None]
                 mask = mx.arange(T)[None] <= qpos
             o, lse = _attention(queries[i : i + 1], tk, tv, scale, mask)
             parts[i].append((o[0], lse[0]))
+        if sinks is not None:  # a learned score per head for attending to nothing: no value, only weight
+            sink = mx.zeros((H, L, D), mx.float32), mx.broadcast_to(sinks.astype(mx.float32)[:, None, None], (H, L, 1))
+            for p in parts:
+                p.append(sink)
         outs = [_merge(p) for p in parts]
         return mx.stack(outs).astype(queries.dtype)
+
+    def _prefill(self, layer, queries, scale, sinks, window):
+        """Several tokens of one branch: the fused kernel over its full key set (segments + tail).
+        The partial-attention path would materialize an (L x context) score matrix."""
+        br, L, start = self.branches[0], self.L, self.start[0]
+        low = max(0, start + 1 - window) if window else 0  # what the first new token sees
+        kvs, pos = [], 0
+        for seg in br.path:
+            if pos + seg.length > low:
+                kvs.append(seg.kv(layer, max(0, low - pos)))
+            pos += seg.length
+        tk, tv = br.tail.view(layer, br.tail.length + L)
+        if low > pos:
+            tk, tv = tk[..., low - pos :, :], tv[..., low - pos :, :]
+        if kvs:
+            tk = mx.concatenate([k for k, _ in kvs] + [tk], axis=2)
+            tv = mx.concatenate([v for _, v in kvs] + [tv], axis=2)
+        mask, T = "causal", tk.shape[2]
+        if window and T > window:
+            q, k = mx.arange(T - L, T)[:, None], mx.arange(T)[None]
+            mask = (k <= q) & (k > q - window)
+        return mx.fast.scaled_dot_product_attention(queries, tk, tv, scale=scale, mask=mask, sinks=sinks)
 
 
 # --------------------------------------------------------------------------------------
@@ -403,10 +449,10 @@ def _sliced(q, k, v, scale):
 _sliced_compiled = mx.compile(_sliced)  # traced once per segment length; long segments only
 
 
-def _shared_attention(q, k, v, scale):
+def _shared_attention(q, k, v, scale, compiled=True):
     """All rows of q attend to one batch-1 segment: fold branches into rows so K/V is read once."""
     if k.shape[2] >= 2 * _CHUNK:
-        return _sliced_compiled(q, k, v, scale)
+        return (_sliced_compiled if compiled else _sliced)(q, k, v, scale)
     o, lse = _partial(_fold(q, k.shape[1]), k, v, scale)
     return _unfold(o, lse, q.shape, k.shape[1])
 
@@ -435,9 +481,9 @@ def _sliced_quantized(q, k, v, scale, group_size, bits):
 _sliced_quantized_compiled = mx.compile(_sliced_quantized)
 
 
-def _shared_attention_quantized(q, k, v, scale, group_size, bits):
+def _shared_attention_quantized(q, k, v, scale, group_size, bits, compiled=True):
     """_shared_attention over a quantized segment: matmuls read the packed K/V directly."""
-    fn = _sliced_quantized_compiled if k[0].shape[2] >= 2 * _CHUNK else _sliced_quantized
+    fn = _sliced_quantized_compiled if compiled and k[0].shape[2] >= 2 * _CHUNK else _sliced_quantized
     return fn(q, k, v, scale, group_size, bits)
 
 
@@ -463,9 +509,14 @@ def make_sampler(temperature: float = 0.0) -> Callable[[mx.array], mx.array]:
 
 
 def _make_sdpa(orig):
-    def sdpa(queries, keys, values, cache, scale, mask, **kw):
+    def sdpa(queries, keys, values, cache, scale, mask, sinks=None, **kw):
         if isinstance(cache, _LayerView):
-            return cache.attend(queries, scale)
+            extra = [name for name, x in kw.items() if x is not None]
+            if extra:  # ignoring one would give wrong answers
+                raise NotImplementedError(f"attention called with {', '.join(extra)}, which kvbranch does not support")
+            return cache.attend(queries, scale, sinks)
+        if sinks is not None:
+            kw["sinks"] = sinks
         return orig(queries, keys, values, cache=cache, scale=scale, mask=mask, **kw)
 
     sdpa._kvbranch = True
@@ -477,19 +528,19 @@ class Session:
         mtype = getattr(getattr(model, "args", None), "model_type", None)
         if mtype not in SUPPORTED_MODEL_TYPES:
             raise NotImplementedError(
-                f"model_type {mtype!r} is not supported yet (sliding-window layers and untested "
-                f"architectures). Supported: {sorted(SUPPORTED_MODEL_TYPES)}"
+                f"model_type {mtype!r} is not supported yet. Supported: {sorted(SUPPORTED_MODEL_TYPES)}"
             )
         self.model = model
         self.tokenizer = tokenizer
         # One slot per entry of the model's cache list (some models, e.g. Nemotron-H, have cache-less
         # MLP layers, so this can be shorter than model.layers).
         self.n_layers = len(model.make_cache()) if hasattr(model, "make_cache") else len(model.layers)
+        self.windows: dict = {}  # cache slot -> window length (sliding-window layers)
         self.state_sizes = self._layer_kinds(model)  # cache slot -> number of state arrays (recurrent layers)
         self._patch(model)
 
     def _layer_kinds(self, model) -> dict:
-        from mlx_lm.models.cache import ArraysCache, KVCache
+        from mlx_lm.models.cache import ArraysCache, KVCache, RotatingKVCache
 
         if not hasattr(model, "make_cache"):
             return {}
@@ -497,6 +548,10 @@ class Session:
         for i, c in enumerate(model.make_cache()):
             if isinstance(c, ArraysCache):
                 sizes[i] = len(c.cache)
+            elif type(c) is RotatingKVCache and not c.keep:
+                # Every key is kept and the window applied when attending, so branches at different
+                # positions can share segments and roll back past the window.
+                self.windows[i] = c.max_size
             elif type(c) is not KVCache:
                 raise NotImplementedError(f"layer {i} uses {type(c).__name__}, which kvbranch does not support yet")
         return sizes
@@ -591,7 +646,7 @@ class Session:
 
     def _forward(self, branches: List[Branch], tokens: mx.array) -> mx.array:
         L = tokens.shape[1]
-        batch = _Batch(branches, L, self.n_layers)
+        batch = _Batch(branches, L, self.n_layers, self.windows)
         views = [_LayerView(batch, i) if i not in self.state_sizes else self._state_cache(branches, i)
                  for i in range(self.n_layers)]
         logits = self.model(tokens, cache=views)

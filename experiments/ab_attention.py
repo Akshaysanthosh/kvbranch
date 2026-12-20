@@ -20,7 +20,7 @@ ap.add_argument("--out", default=None)
 args = ap.parse_args()
 
 
-def v01(q, k, v, scale):  # kvbranch 0.1: one (rows x T) @ (T x D) matmul pair
+def v01(q, k, v, scale, compiled=True):  # kvbranch 0.1: one (rows x T) @ (T x D) matmul pair
     o, lse = core._partial(core._fold(q, k.shape[1]), k, v, scale)
     return core._unfold(o, lse, q.shape, k.shape[1])
 
