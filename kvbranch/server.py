@@ -5,8 +5,8 @@
 What branching adds to a plain server:
 - `n` > 1 prefills the prompt once and decodes the n completions as one batch from forks.
 - Prefix cache: after each request the prompt and the finished conversation are kept as snapshots.
-  A later request whose tokens start with a cached snapshot forks from it and prefills only the
-  new tokens (multi-turn chat, agents sharing a long system prompt or document).
+  A later request forks from the longest prefix it shares with any of them and prefills only the
+  rest (multi-turn chat, agents sharing a long system prompt or document).
 
 Endpoints: GET /v1/models, POST /v1/chat/completions, POST /v1/completions (both with "stream").
 Uses only the standard library. Requests are served one at a time.
@@ -36,23 +36,63 @@ def _sampler(temperature: float, top_p: float):
     return lambda logits: s(logits - mx.logsumexp(logits, axis=-1, keepdims=True))
 
 
-class PrefixCache:
-    """Snapshots keyed by the token sequence they hold, evicted least-recently-used over a byte budget."""
+def _common_prefix(a: Sequence[int], b: Sequence[int]) -> int:
+    n = min(len(a), len(b))
+    if tuple(a[:n]) == tuple(b[:n]):
+        return n
+    return next(i for i in range(n) if a[i] != b[i])
 
-    def __init__(self, max_bytes: int):
+
+class PrefixCache:
+    """Snapshots keyed by the token sequence they hold, evicted least-recently-used over a byte budget.
+
+    A lookup reuses the longest prefix shared with *any* entry. If the shared part ends inside a
+    segment, the segment is split in place for every entry that holds it, so all later requests fork
+    from the same shared piece. Recurrent state can't be cut, so entries of hybrid models are only
+    reused whole; the server saves extra snapshots at useful points for them.
+    """
+
+    def __init__(self, max_bytes: int, min_match: int = 128):
         self.max_bytes = max_bytes
+        self.min_match = min_match  # shorter partial matches aren't worth an extra segment per decode step
         self.items: "OrderedDict[Tuple[int, ...], Snapshot]" = OrderedDict()
 
     def lookup(self, tokens: Sequence[int]) -> Tuple[Optional[Snapshot], int]:
-        """Longest cached sequence that is a prefix of `tokens` (or equal to it)."""
-        best, n = None, 0
+        """(snapshot, length) for the longest reusable prefix of `tokens`. Unless the snapshot covers all
+        of `tokens` and has logits, at least one token is left to feed."""
+        tokens = tuple(tokens)
+        best, n, whole = None, 0, False
         for key, snap in self.items.items():
-            if n < len(key) <= len(tokens) and tuple(tokens[: len(key)]) == key:
-                best, n = key, len(key)
+            c = _common_prefix(key, tokens)
+            if c == len(key) and (c < len(tokens) or snap.logits is not None):
+                if c > n or (c == n and not whole):
+                    best, n, whole = key, c, True
+                continue
+            c = min(c, len(tokens) - 1)
+            if c > n and c >= self.min_match and not any(st is not None for st in snap.state or ()):
+                best, n, whole = key, c, False
         if best is None:
             return None, 0
         self.items.move_to_end(best)
-        return self.items[best], n
+        return (self.items[best] if whole else self._cut(best, n)), n
+
+    def _cut(self, key: Tuple[int, ...], n: int) -> Snapshot:
+        end = 0
+        for i, seg in enumerate(self.items[key].path):
+            if end + seg.length > n:
+                if n > end:
+                    self._replace({seg.id: seg.split(n - end)})
+                    i += 1
+                break
+            end += seg.length
+        return Snapshot(self.items[key].path[:i], None)
+
+    def _replace(self, new: dict):
+        """Swap segments (by id) for equivalent ones in every entry."""
+        for key, snap in self.items.items():
+            if any(seg.id in new for seg in snap.path):
+                path = tuple(p for seg in snap.path for p in new.get(seg.id, (seg,)))
+                self.items[key] = Snapshot(path, snap.logits, snap.state)
 
     def add(self, tokens: Sequence[int], snap: Snapshot):
         key = tuple(tokens)
@@ -61,16 +101,25 @@ class PrefixCache:
             self.items.move_to_end(key)
             self._evict()
 
+    def _segments(self) -> dict:
+        return {seg.id: seg for snap in self.items.values() for seg in snap.path}
+
     def nbytes(self) -> int:
-        seen = {}
-        for snap in self.items.values():
-            for seg in snap.path:
-                seen[seg.id] = seg.nbytes
-        return sum(seen.values())
+        """Memory the entries keep alive: each underlying buffer once, at its full size."""
+        return sum({seg.buffer_id: seg.buffer_bytes for seg in self._segments().values()}.values())
 
     def _evict(self):
         while len(self.items) > 1 and self.nbytes() > self.max_bytes:
             self.items.popitem(last=False)
+            self._release_buffers()
+
+    def _release_buffers(self):
+        """Copy out pieces that keep a mostly unused buffer alive after the rest of it was evicted."""
+        held = {}
+        for seg in self._segments().values():
+            held.setdefault(seg.buffer_id, []).append(seg)
+        self._replace({seg.id: (seg.detach(),) for segs in held.values()
+                       if 2 * sum(s.nbytes for s in segs) < segs[0].buffer_bytes for seg in segs})
 
 
 class Engine:
@@ -81,27 +130,35 @@ class Engine:
         self.cache = PrefixCache(cache_bytes)
         self.lock = threading.Lock()
 
-    def _start(self, prompt: Sequence[int]) -> Tuple[Branch, int]:
+    def _start(self, prompt: Sequence[int], save_at: Sequence[int] = ()) -> Tuple[Branch, int]:
         snap, hit = self.cache.lookup(prompt)
         br = self.session.new_branch(snap)
         rest = list(prompt[hit:])
         if rest:
-            br.feed(rest)
+            pos = hit
+            if self.session.state_sizes:  # recurrent state can't be cut later, so save it on the way
+                for p in sorted(set(save_at)):
+                    if pos < p < len(prompt) and p >= self.cache.min_match:
+                        br.feed(prompt[pos:p])
+                        self.cache.add(prompt[:p], br.snapshot())
+                        pos = p
+            br.feed(prompt[pos:])
         elif br.logits is None:
             raise ValueError("empty prompt")
         self.cache.add(prompt, br.snapshot())
         return br, hit
 
     def stream(self, prompt: Sequence[int], n: int = 1, max_tokens: int = 256, temperature: float = 0.0,
-               top_p: float = 1.0, stop_tokens: Optional[set] = None, seed: Optional[int] = None
-               ) -> Iterator[Tuple[int, int, Optional[str]]]:
-        """Yield (choice index, token, finish_reason or None). finish_reason is set on a choice's last token."""
+               top_p: float = 1.0, stop_tokens: Optional[set] = None, seed: Optional[int] = None,
+               save_at: Sequence[int] = ()) -> Iterator[Tuple[int, int, Optional[str]]]:
+        """Yield (choice index, token, finish_reason or None). finish_reason is set on a choice's last token.
+        `save_at`: prompt positions worth a snapshot of their own (used for hybrid models only)."""
         if seed is not None:
             mx.random.seed(seed)
         sample = _sampler(temperature, top_p)
         stop_tokens = stop_tokens or set()
         with self.lock:
-            root, self.last_cache_hit = self._start(prompt)
+            root, self.last_cache_hit = self._start(prompt, save_at)
             branches = root.fork(n) if n > 1 else [root]
             active = list(range(n))
             gen = [[] for _ in range(n)]
@@ -173,13 +230,34 @@ class App:
         self.engine, self.tok, self.model_id, self.verbose = engine, tokenizer, model_id, verbose
         self.eos = set(getattr(tokenizer, "eos_token_ids", []) or [])
 
-    def prompt_tokens(self, chat: bool, req) -> List[int]:
+    def prompt_tokens(self, chat: bool, req, add_generation_prompt: bool = True) -> List[int]:
         if chat:
             msgs = req["messages"]
             kw = {"enable_thinking": req["enable_thinking"]} if "enable_thinking" in req else {}
-            return list(self.tok.apply_chat_template(msgs, add_generation_prompt=True, tokenize=True, **kw))
+            return list(self.tok.apply_chat_template(msgs, add_generation_prompt=add_generation_prompt, tokenize=True,
+                                                     **kw))
         p = req["prompt"]
         return list(p) if isinstance(p, list) else self.tok.encode(p)
+
+    def save_points(self, prompt: List[int], req) -> List[int]:
+        """Where later chat prompts are likely to diverge from this one: after the system prompt, and
+        before the assistant header (templates may rewrite what follows it on the next turn)."""
+        msgs = req["messages"]
+        system = []
+        for m in msgs:
+            if m.get("role") not in ("system", "developer"):
+                break
+            system.append(m)
+        render = lambda m, gen: self.prompt_tokens(True, {**req, "messages": m}, gen)
+        points = []
+        try:
+            if system:
+                a, b = (render(system + [{"role": "user", "content": c}], True) for c in ("a", "b"))
+                points.append(_common_prefix(a[: _common_prefix(a, b)], prompt))
+            points.append(_common_prefix(render(msgs, False), prompt))
+        except Exception:  # a template may reject these message lists; caching is best effort
+            pass
+        return points
 
     def handle(self, h: _Handler, chat: bool, req):
         prompt = self.prompt_tokens(chat, req)
@@ -190,6 +268,8 @@ class App:
         kw = dict(n=n, max_tokens=int(req.get("max_tokens") or req.get("max_completion_tokens") or 256),
                   temperature=float(req.get("temperature", 1.0 if n > 1 else 0.0)), top_p=float(req.get("top_p", 1.0)),
                   stop_tokens=self.eos, seed=req.get("seed"))
+        if chat and self.engine.session.state_sizes:
+            kw["save_at"] = self.save_points(prompt, req)
         rid = ("chatcmpl-" if chat else "cmpl-") + uuid.uuid4().hex[:24]
         created = int(time.time())
         obj = "chat.completion" if chat else "text_completion"

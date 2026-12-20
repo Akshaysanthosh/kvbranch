@@ -89,7 +89,7 @@ Or run it as a server any OpenAI client can talk to:
 python -m kvbranch.server --model mlx-community/Qwen3-8B-4bit --port 8080
 ```
 
-`n` > 1 prefills the prompt once and decodes the completions as forks of it. Prompts and finished conversations are kept as snapshots, so the next turn of a chat, or the next agent with the same system prompt, prefills only what is new. A 2.8K-token prompt that takes 8.8 s the first time answers in 0.9 s the second.
+`n` > 1 prefills the prompt once and decodes the completions as forks of it. Prompts and finished conversations are kept as snapshots, so the next turn of a chat, or the next agent with the same system prompt, prefills only what is new. With a 2.8K-token system prompt, the first agent gets its answer in 8.7 s and the next one, asking something else, in 0.8 s.
 
 Runnable versions:
 
@@ -175,7 +175,7 @@ Full numbers, the Metal kernel experiments and why 32K decode is compute-bound r
 
 ## Correctness
 
-- 26 tests run on random-weight float32 models, no download needed. Forked, nested-forked, rolled-back, saved-and-loaded and uneven-length batched branches must match plain mlx-lm on the same token sequence: **identical tokens, logits within 2e-4**. The same checks run on every hybrid architecture ([`tests/test_models.py`](tests/test_models.py)), and beam search and scoring are compared with plain mlx-lm using a copied cache per candidate.
+- 32 tests run on random-weight float32 models, no download needed. Forked, nested-forked, rolled-back, saved-and-loaded and uneven-length batched branches must match plain mlx-lm on the same token sequence: **identical tokens, logits within 2e-4**. The same checks run on every hybrid architecture ([`tests/test_models.py`](tests/test_models.py)), and beam search and scoring are compared with plain mlx-lm using a copied cache per candidate.
 - Deliberately broken versions of the code (dropping a segment, giving every branch the same position, an off-by-one in the tail) fail the tests.
 - In bf16, branches drift from an unforked run about as much as plain mlx-lm batching does, because batch size changes rounding. Rolling all 8 branches back and regenerating them as the same batch reproduces **8/8 answers token for token**.
 
