@@ -12,7 +12,7 @@ Fork, snapshot and roll back a model's KV cache on Apple silicon. 8 agent branch
 [![Built on MLX](https://img.shields.io/badge/built%20on-MLX-orange.svg)](https://github.com/ml-explore/mlx)
 [![Tests](https://github.com/Akshaysanthosh/kvbranch/actions/workflows/tests.yml/badge.svg)](https://github.com/Akshaysanthosh/kvbranch/actions/workflows/tests.yml)
 
-[Website](https://akshaysanthosh.github.io/kvbranch/) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Benchmarks](#benchmarks) · [Roadmap](#roadmap) · [Contributing](CONTRIBUTING.md)
+[Website](https://akshaysanthosh.github.io/kvbranch/) · [Ask a folder](#ask-a-folder) · [Use it with agents](#use-it-with-coding-agents) · [Python](#python) · [How it works](#how-it-works) · [Benchmarks](#benchmarks) · [Roadmap](#roadmap) · [Contributing](CONTRIBUTING.md)
 
 <img src="assets/memory.svg" alt="Peak memory for 8 branches of Qwen3-8B: 10.3 GB with kvbranch at 32K context, versus about 40 GB when the context is copied per branch" width="720">
 
@@ -28,8 +28,8 @@ On a laptop, copying that context once per path is what runs you out of memory. 
 - **Roll back for free.** Return any branch to any snapshot, its own or another branch's.
 - **Decode branches together.** Branches at different lengths decode in one batch, and the shared context is read once per step for all of them.
 - **Exact.** Forked branches match plain mlx-lm token for token in float32 tests.
-- **Built for agents.** Beam search, multiple-choice scoring, snapshots on disk, and an OpenAI-compatible server whose `n` completions fork from one prefill.
-- **Small.** About 1,000 lines of Python on top of [mlx-lm](https://github.com/ml-explore/mlx-lm). No changes to model code.
+- **Usable without Python.** `kvbranch ask` answers many questions about a folder that is read once. The OpenAI-compatible server runs parallel agents with tool calls on one shared prefix.
+- **Small.** About 2,200 lines of Python on top of [mlx-lm](https://github.com/ml-explore/mlx-lm). No changes to model code.
 
 ## Install
 
@@ -45,7 +45,57 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/pytest
 ```
 
-## Quick start
+## Ask a folder
+
+```bash
+kvbranch ask ./my-repo "Where are the bugs?" "What is untested?" "Which file should I read first?"
+```
+
+The folder is read once, and every question is answered at the same time from its own branch. With no questions, it waits for you to type them, and each one starts fresh from the same context.
+
+- **The first run is slow, later ones are not.** Reading 32K tokens took about 3.5 minutes on an M4 Pro. The result is saved, so the next run on the same files took 14 seconds from start to finish, four answers included.
+- **It tells you what it left out.** It reads up to 32K tokens, or less if your Mac has less memory: README and manifests first, tests last. In a git repo it follows `.gitignore`. It skips files that look like secrets, such as `.env` and private keys.
+- **The shared context is kept in 8 bits**, which halves its memory. Answers can differ slightly from full precision; `--exact` turns this off.
+- **Everything stays on your Mac.** Saved contexts are in `~/.cache/kvbranch`, readable only by you, up to 10 GB. See them with `kvbranch cache list` and delete them with `kvbranch cache clear`.
+
+The default model is Qwen3-8B (4.3 GB, downloaded once), or Qwen3-4B on Macs with less than 16 GB. Pick another with `--model`. Scripts can use `--json`.
+
+## Use it with coding agents
+
+```bash
+kvbranch serve --model mlx-community/Qwen3-8B-4bit --port 8080
+```
+
+Point any OpenAI-compatible client at `http://127.0.0.1:8080/v1`. Requests decode together, and whatever they share at the start (system prompt, tool definitions, earlier turns) is stored once and read once, even when they arrive at the same moment.
+
+Tool calls work, streamed or not, for models whose format mlx-lm can parse. They are tested with the official `openai` client and with [OpenCode](https://opencode.ai), which needs this in `opencode.json`:
+
+```json
+{
+  "provider": {
+    "kvbranch": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": { "baseURL": "http://127.0.0.1:8080/v1", "apiKey": "local" },
+      "models": { "qwen": { "tool_call": true, "limit": { "context": 32768, "output": 2048 } } }
+    }
+  },
+  "model": "kvbranch/qwen"
+}
+```
+
+Eight requests at once, about 3,900 tokens each with 80% of it shared, 64 tokens out, Qwen3-8B 4-bit on an M4 Pro with 24 GB. Three pairs of runs, alternating between the servers:
+
+| | kvbranch | mlx-lm 0.32.2 server |
+|---|---|---|
+| All eight finished | 42–46 s | 96–121 s |
+| First token, first to last request | 17–39 s | 92–117 s |
+| Memory, weights included | 9.2–9.3 GB | 14 GB |
+
+The gap comes from the shared part: kvbranch reads it once, even when the requests arrive together. With nothing shared there is no such gain. Repeat it with `experiments/server_benchmark.py`.
+
+Not supported: images, `response_format`, `logprobs`, and forcing a tool call with `tool_choice`. These return an error instead of being ignored. The server has no authentication, so keep it on `127.0.0.1` unless you trust the network.
+
+## Python
 
 ```python
 from mlx_lm import load
@@ -82,14 +132,6 @@ snap = session.load("codebase.safetensors")
 small = session.compact(snap, bits=8)                             # 8-bit shared context: ~half the memory
 worker = session.new_branch(small)
 ```
-
-Or run it as a server any OpenAI client can talk to:
-
-```bash
-python -m kvbranch.server --model mlx-community/Qwen3-8B-4bit --port 8080
-```
-
-`n` > 1 prefills the prompt once and decodes the completions as forks of it. Prompts and finished conversations are kept as snapshots, so the next turn of a chat, or the next agent with the same system prompt, prefills only what is new. With a 2.8K-token system prompt, the first agent gets its answer in 8.7 s and the next one, asking something else, in 0.8 s.
 
 Runnable versions:
 
@@ -175,7 +217,7 @@ Full numbers, the Metal kernel experiments and why 32K decode is compute-bound r
 
 ## Correctness
 
-- 32 tests run on random-weight float32 models, no download needed. Forked, nested-forked, rolled-back, saved-and-loaded and uneven-length batched branches must match plain mlx-lm on the same token sequence: **identical tokens, logits within 2e-4**. The same checks run on every hybrid architecture ([`tests/test_models.py`](tests/test_models.py)), and beam search and scoring are compared with plain mlx-lm using a copied cache per candidate.
+- 84 tests run on random-weight float32 models, no download needed. Forked, nested-forked, rolled-back, saved-and-loaded and uneven-length batched branches must match plain mlx-lm on the same token sequence: **identical tokens, logits within 2e-4**. The same checks run on every hybrid architecture ([`tests/test_models.py`](tests/test_models.py)), and beam search and scoring are compared with plain mlx-lm using a copied cache per candidate.
 - Deliberately broken versions of the code (dropping a segment, giving every branch the same position, an off-by-one in the tail) fail the tests.
 - In bf16, branches drift from an unforked run about as much as plain mlx-lm batching does, because batch size changes rounding. Rolling all 8 branches back and regenerating them as the same batch reproduces **8/8 answers token for token**.
 
@@ -183,8 +225,11 @@ Full numbers, the Metal kernel experiments and why 32K decode is compute-bound r
 
 - **Standard attention:** `qwen3`, `qwen3_moe`, `qwen2`, `llama`, `mistral`, `phi3`, `granite`, `olmo2`.
 - **Hybrid, with recurrent layers:** `qwen3_5`, `qwen3_5_moe`, `qwen3_next` (Gated DeltaNet), `lfm2` (short convolutions), `nemotron_h`, `granitemoehybrid` (Mamba2). Each branch keeps its own fixed-size recurrent state; forks share it until they diverge, and snapshots include it.
+- **Sliding window:** `gemma3`, `gemma3_text`, `gpt_oss`. kvbranch keeps every key and applies the window when attending, so branches can roll back past it. That takes more memory than mlx-lm's rotating cache. gpt-oss has no tool calls, because mlx-lm has no parser for its format.
 
-Sliding-window caches (Gemma 3) raise `NotImplementedError` rather than give wrong answers. Hybrid support is tested on small random models of each architecture; reports from real checkpoints are welcome.
+Any other architecture raises `NotImplementedError` rather than give wrong answers.
+
+Real 4-bit checkpoints are checked token by token against plain mlx-lm after forking, rolling back, saving and loading, with a 3,000-token context: Qwen3.5-4B, Gemma 3 4B and gpt-oss-20b. The other hybrid families are tested only on small random models, so reports from real checkpoints are welcome. Run the same check on yours with `python experiments/real_models.py path/to/model`.
 
 ## Roadmap
 
@@ -197,8 +242,10 @@ Sliding-window caches (Gemma 3) raise `NotImplementedError` rather than give wro
 - [x] Save and load snapshots to disk
 - [x] Beam search, multiple-choice scoring and an OpenAI-compatible server with a prefix cache
 - [ ] **Hand-written Metal kernel** for the last step to ~1.5 ms per layer at 32K (now ~2.5 ms, from 4.0; #4)
-- [ ] Sliding-window layers (Gemma 3)
-- [ ] Server: batching across concurrent requests
+- [x] Sliding-window layers (Gemma 3, gpt-oss)
+- [x] Server: batching across concurrent requests, tool calls
+- [x] `kvbranch ask`: questions about a folder, without writing Python
+- [ ] Anthropic-compatible API
 - [ ] Adapters for agent frameworks and structured generation (outlines, exo)
 - [ ] Batch-invariant kernels for bit-exact bf16 branches
 
@@ -208,7 +255,8 @@ Want one of these? Open an issue to claim it. See [CONTRIBUTING.md](CONTRIBUTING
 
 ```
 kvbranch/        the library: core.py (segments, branches, cascade attention),
-                 search.py (score, beam search), server.py (OpenAI-compatible server)
+                 search.py (score, beam search), scheduler.py and server.py
+                 (OpenAI-compatible server), cli.py and context.py (kvbranch ask)
 tests/           equivalence tests against plain mlx-lm (no download needed)
 examples/        quickstart and the 32K code-review demo
 experiments/     the original spike, Metal kernels v1–v4, benchmarks, results
