@@ -159,6 +159,7 @@ Sample output from `code_review.py` on Qwen3-8B, where each answer comes from it
 | `branch.rollback(snap)` | Return to any snapshot | O(1) |
 | `branch.free()` | Drop the branch; shared history lives on while others use it | – |
 | `session.generate(branches, max_tokens, sampler=None)` | Decode all branches together until EOS or `max_tokens` | one batched step per token |
+| `make_sampler(temperature=0.0, top_p=1.0)` | Create a batched sampler with optional nucleus (top-p) sampling. Non-positive temperature uses greedy decoding; `top_p=1.0` disables nucleus filtering. Import from `kvbranch`. | per decoding step |
 | `session.step(branches, tokens)` | Append one given token to each branch | one batched step |
 | `score(session, branch, continuations)` | Log-probability of each continuation after `branch` | batched, no copy |
 | `beam_search(session, branch, width, max_tokens)` | Beam search; beams fork only where they split | one batched step per token |

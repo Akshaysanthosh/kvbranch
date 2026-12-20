@@ -265,6 +265,124 @@ def test_unsupported_model():
         pass
 
 
+
+def test_temperature_sampling_reproducible():
+    from kvbranch.core import make_sampler
+
+    def run():
+        s = Session(MODEL)
+        root = s.new_branch()
+        root.feed(toks(3, 40))
+
+        a, b, c = root.fork(3)
+        a.feed(toks(20, 5))
+        b.feed(toks(21, 3))
+        c.feed(toks(22, 7))
+
+        mx.random.seed(42)
+        return s.generate(
+            [a, b, c], 8,
+            sampler=make_sampler(0.8),
+        )
+
+    first = run()
+    second = run()
+
+    assert len(first) == 3
+    assert all(len(tokens) == 8 for tokens in first)
+    assert first == second
+
+
+def test_top_p_sampling():
+    from kvbranch.core import make_sampler
+
+    logits = mx.array([
+        [2.0, 0.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0, 0.0],
+        [0.0, 0.0, 2.0, 0.0],
+    ])
+
+    sampler = make_sampler(0.8, top_p=0.5)
+
+    mx.random.seed(42)
+    for _ in range(10):
+        result = sampler(logits)
+        mx.eval(result)
+        assert result.shape == (3,)
+        assert result.tolist() == [0, 1, 2]
+
+
+def test_top_p_retains_multiple_tokens():
+    from kvbranch.core import make_sampler
+
+    logits = mx.array([[2.0, 2.0, 0.0, 0.0]])
+    sampler = make_sampler(1.0, top_p=0.8)
+
+    mx.random.seed(42)
+    observed = set()
+
+    for _ in range(64):
+        result = sampler(logits)
+        mx.eval(result)
+        observed.add(result.item())
+
+    assert observed == {0, 1}
+
+
+def test_top_p_branch_generation():
+    from kvbranch.core import make_sampler
+
+    s = Session(MODEL)
+    root = s.new_branch()
+    root.feed(toks(3, 40))
+
+    a, b = root.fork(2)
+    a.feed(toks(20, 5))
+    b.feed(toks(21, 3))
+
+    mx.random.seed(42)
+    outputs = s.generate(
+        [a, b], 8,
+        sampler=make_sampler(0.8, top_p=0.9),
+    )
+
+    assert len(outputs) == 2
+    assert all(len(tokens) == 8 for tokens in outputs)
+    assert all(
+        0 <= token < ARGS.vocab_size
+        for tokens in outputs
+        for token in tokens
+    )
+
+
+def test_sampler_invalid_top_p():
+    from kvbranch.core import make_sampler
+
+    for value in (0.0, -0.1, 1.1, float("nan")):
+        try:
+            make_sampler(0.8, top_p=value)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(
+                f"Expected ValueError for top_p={value}"
+            )
+
+
+def test_sampler_greedy_compatibility():
+    from kvbranch.core import make_sampler
+
+    logits = mx.array([
+        [1.0, 5.0, 2.0],
+        [5.0, 1.0, 2.0],
+    ])
+
+    assert make_sampler()(logits).tolist() == [1, 0]
+    assert make_sampler(0.0, top_p=0.9)(
+        logits
+    ).tolist() == [1, 0]
+
+
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     for t in tests:
