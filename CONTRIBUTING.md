@@ -1,6 +1,6 @@
 # Contributing to kvbranch
 
-Thanks for helping! kvbranch is small on purpose: one library file, tests that need no download, and experiments kept apart from the library.
+Thanks for helping! kvbranch is small on purpose: one core library file, a thin server and command line on top, tests that need no download, and experiments kept apart from the library.
 
 ## Set up
 

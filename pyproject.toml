@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kvbranch"
-version = "0.2.1"
+version = "0.3.0"
 description = "Fork, snapshot and roll back a local LLM's KV cache on Apple silicon (MLX)."
 readme = "README.md"
 license = "MIT"

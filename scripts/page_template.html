@@ -280,9 +280,11 @@ __BRANCHES__
 
     <section id="use" class="split">
       <div>
-        <h2>A small API on top of mlx&#8209;lm.</h2>
-        <p>Load a supported mlx-lm model, feed the long context once, then fork. Branches can sit at different lengths and still decode in one batch.</p>
-        <p>Also included: an OpenAI-compatible server that serves <code>n</code> by forking and caches prompts across requests, <code>score()</code> and <code>beam_search()</code>, snapshots saved to disk, an 8-bit or 4-bit shared context, and hybrid models such as Qwen3.5, Nemotron-H and LFM2.</p>
+        <h2>From the terminal, from your agent, or from Python.</h2>
+        <p><code>kvbranch ask ./my-repo "Where are the bugs?" "What is untested?"</code> reads a folder once and answers every question at the same time. The reading is saved for next time.</p>
+        <p><code>kvbranch serve</code> is an OpenAI-compatible server. Parallel agents share one copy of their common prompt, and tool calls work.</p>
+        <p>In Python, load a supported mlx-lm model, feed the long context once, then fork. Branches can sit at different lengths and still decode in one batch.</p>
+        <p>Also included: <code>score()</code> and <code>beam_search()</code>, snapshots saved to disk, an 8-bit or 4-bit shared context, hybrid models such as Qwen3.5, Nemotron-H and LFM2, and sliding-window models such as Gemma 3.</p>
         <p><a href="https://github.com/Akshaysanthosh/kvbranch#how-it-works">Design notes</a> and <a href="https://github.com/Akshaysanthosh/kvbranch/blob/main/experiments/SPIKE_RESULTS.md">every measurement</a> are in the repo.</p>
       </div>
 <pre class="code"><code><span class="k">from</span> mlx_lm <span class="k">import</span> load

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0 (2026-12-20)
+
+**New**
+- `kvbranch ask FOLDER "question" ...`: reads a folder once and answers every question at the same time. Contexts are saved, so later runs skip the reading.
+- Server: requests decode together in one batch, and a short request no longer waits for a long one. Requests that arrive together share their common prefix.
+- Server: tool calls (streamed too), `reasoning_content` for thinking models, `parallel_tool_calls: false`, `stream_options.include_usage` and cached token counts. Stop strings and closed connections now end generation.
+- Models with sliding-window layers: Gemma 3 and gpt-oss. Checked on real Gemma 3 4B and gpt-oss-20b checkpoints, as is Qwen3.5-4B, with `experiments/real_models.py`.
+
+**Changed**
+- Needs mlx-lm 0.32 or later.
+- The server's default `max_tokens` is 2048 (was 256), and `n` is limited by `--max-branches` (16).
+- Requests for something the server can't do (`response_format`, `logprobs`, forced tool calls, images) return an error. They used to be ignored.
+
+**Fixed**
+- Long prefills release outgrown buffers. Reading 7K tokens into Qwen3-8B holds 5.7 GB instead of 8.9 GB.
+- An attention argument kvbranch doesn't know raises an error instead of being dropped.
+
 ## 0.2.1 (2026-12-20)
 
 **Fixed**
