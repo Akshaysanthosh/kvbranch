@@ -257,7 +257,11 @@ class Branch:
         for i in range(0, len(toks), chunk):
             logits = self.session._forward([self], mx.array(toks[i : i + chunk])[None])
             self.logits = logits[0, -1]
-        mx.eval(self.logits)
+            mx.eval(self.logits)
+            if len(toks) >= 1024:
+                # A long prefill grows the K/V buffers at every chunk. MLX would keep the outgrown ones
+                # for reuse, though the next chunk needs larger ones.
+                mx.clear_cache()
         self.tokens.extend(toks)
 
     def _check(self):
@@ -527,7 +531,7 @@ class Session:
     def compact(self, snapshot: Snapshot, bits: Optional[int] = None, group_size: int = 64) -> Snapshot:
         """A new snapshot with the same state in one segment, optionally quantized to 4 or 8 bits.
 
-        Quantizing a long shared context cuts its memory to about 1/3.6 (8-bit) or 1/6.4 (4-bit) of
+        Quantizing a long shared context cuts its memory to about 1/1.9 (8-bit) or 1/3.6 (4-bit) of
         float16; attention reads it with quantized matmuls. Results are then close to, not identical
         to, full precision. Drop references to the old snapshot to release its memory.
         """

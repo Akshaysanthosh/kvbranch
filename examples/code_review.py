@@ -13,6 +13,7 @@ import mlx.core as mx
 from mlx_lm import load
 
 from kvbranch import Session
+from kvbranch.context import chat_parts
 
 GB = 1024**3
 IDEAS = [
@@ -25,7 +26,6 @@ IDEAS = [
     "Which module would you delete or merge first, and why?",
     "Summarize the architecture of this code in two sentences.",
 ]
-SLOT_CODE, SLOT_Q = "@@CODE@@", "@@QUESTION@@"
 
 
 def build_prompt_tokens(tokenizer, n_tokens):
@@ -43,22 +43,6 @@ def build_prompt_tokens(tokenizer, n_tokens):
     return toks[:n_tokens]
 
 
-def chat_parts(tok, ctx_tokens):
-    """Split one chat-templated user turn into a shared part (the code) and a per-branch part
-    (the question plus the assistant header). Every branch then sees a complete, valid chat prompt."""
-    tmpl = tok.apply_chat_template(
-        [{"role": "user", "content": SLOT_CODE + SLOT_Q}],
-        tokenize=False, add_generation_prompt=True, enable_thinking=False,
-    )
-    head, rest = tmpl.split(SLOT_CODE)
-    _, tail = rest.split(SLOT_Q)
-    enc = lambda t: tok.encode(t, add_special_tokens=False)
-    intro = enc(head + "Here is part of a Python repository.\n\n")
-    shared = intro + build_prompt_tokens(tok, ctx_tokens - len(intro))
-    branch = lambda q: enc(f"\n\n---\nQuestion: {q} Answer briefly." + tail)
-    return shared, branch
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="mlx-community/Qwen3-8B-4bit", help="HF repo id or local path")
@@ -74,7 +58,9 @@ def main():
     R = {"model": a.model, "ctx": a.ctx, "branches": a.branches, "weights_gb": round(weights, 2)}
 
     root = s.new_branch()
-    ctx, branch_prompt = chat_parts(tok, a.ctx)
+    # Shared part: the chat opening and the code. Per-branch part: the question and the assistant header.
+    opening, question = chat_parts(tok, "Here is part of a Python repository.\n\n")
+    ctx = opening + build_prompt_tokens(tok, a.ctx - len(opening))
     t0 = time.perf_counter()
     root.feed(ctx)
     R["prefill_s"] = round(time.perf_counter() - t0, 1)
@@ -85,7 +71,7 @@ def main():
     kids = root.fork(a.branches)
     R["fork_ms"] = round((time.perf_counter() - t0) * 1000, 3)
     for k, idea in zip(kids, IDEAS):
-        k.feed(branch_prompt(idea))
+        k.feed(question(idea + " Answer briefly."))
     snaps = [k.snapshot() for k in kids]
 
     t0 = time.perf_counter()

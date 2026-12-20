@@ -18,6 +18,7 @@ classifiers = [
 ]
 
 [project.scripts]
+kvbranch = "kvbranch.cli:main"
 kvbranch-server = "kvbranch.server:main"
 
 [project.optional-dependencies]
